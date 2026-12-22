@@ -1,0 +1,4 @@
+build*/
+*.user
+*.pdb
+Keyswitch.ini

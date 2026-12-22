@@ -1,0 +1,70 @@
+#pragma once
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <string>
+
+#include "converter.h"
+#include "input_buffer.h"
+#include "keyboard_hook.h"
+#include "settings.h"
+
+constexpr UINT WM_APP_KEY_EVENT = WM_APP + 3;
+constexpr UINT WM_APP_SHOW_SETTINGS = WM_APP + 4;
+
+struct UndoSnapshot {
+    bool valid = false;
+    std::wstring original;
+    std::wstring replaced;
+    HKL layoutBefore = nullptr;
+    HKL layoutAfter = nullptr;
+    wchar_t trailingChar = 0;
+    HWND foreground = nullptr;
+};
+
+class App {
+public:
+    int run(HINSTANCE hInst);
+
+private:
+    struct ActionPlan {
+        bool act = false;
+        bool layoutSwitch = false;
+        std::wstring replacement;
+        HKL before = nullptr;
+        HKL after = nullptr;
+        Lang target = Lang::En;
+    };
+
+    static LRESULT CALLBACK wndProcStatic(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+    void processHookEvents();
+    ActionPlan decideAction(const std::wstring& word, HWND fg);
+    bool predictBoundaryAction(const std::wstring& word, unsigned vk);
+    bool isAllowedForeground(HWND fg);
+
+    void handleTrayCommand(int cmd);
+    void handleManualConvert();
+    void handleManualConvertSelection(HWND fg);
+    void handleUndo();
+    void showSettings();
+    void applySettings(const Settings& next);
+    void registerAllHotkeys(bool warn);
+    void cleanup();
+
+    HINSTANCE hInst_ = nullptr;
+    HWND hwnd_ = nullptr;
+    Settings settings_;
+    InputBuffer buffer_;
+    KeyboardHook hook_;
+    UndoSnapshot undo_;
+    bool hotkeysRegistered_ = false;
+    bool hotkeyConvertOk_ = false;
+    bool hotkeyUndoOk_ = false;
+    bool settingsOpen_ = false;
+    bool saveWarned_ = false;
+};

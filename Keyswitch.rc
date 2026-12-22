@@ -1,0 +1,5 @@
+#include <windows.h>
+#include "src/resource.h"
+
+IDI_APP ICON "res/icon.ico"
+IDR_SOUND_WAV RCDATA "res/sound.wav"

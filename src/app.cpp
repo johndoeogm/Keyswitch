@@ -1,0 +1,459 @@
+#include "app.h"
+
+#include <windows.h>
+
+#include "autostart.h"
+#include "clipboard_safe.h"
+#include "converter.h"
+#include "injector.h"
+#include "layout_detector.h"
+#include "layout_switcher.h"
+#include "resource.h"
+#include "rules.h"
+#include "settings.h"
+#include "settings_ui.h"
+#include "sound.h"
+#include "tray_ui.h"
+
+namespace {
+constexpr int ID_HOTKEY_CONVERT = 1;
+constexpr int ID_HOTKEY_UNDO = 2;
+constexpr wchar_t kHiddenClass[] = L"KeyswitchHiddenWnd";
+
+// Wait until the user releases the hotkey combination (and its trigger key)
+// before injecting input. WM_HOTKEY arrives on key-down, so the modifiers are
+// often still physically held; injecting backspace/text under held Ctrl/Shift
+// would be misread as shortcuts.
+void waitForHotkeyReleased(unsigned triggerVk) {
+    for (int i = 0; i < 120; ++i) {
+        bool down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+        if (!down && triggerVk && (GetAsyncKeyState(static_cast<int>(triggerVk)) & 0x8000) != 0)
+            down = true;
+        if (!down) return;
+        Sleep(5);
+    }
+}
+} // namespace
+
+int App::run(HINSTANCE hInst) {
+    hInst_ = hInst;
+    sound::init(hInst);
+
+    // Load settings (defaults if the file is missing/unreadable).
+    loadSettingsFile(settingsFilePath(), settings_);
+    // Registry is the source of truth for autostart state.
+    settings_.autostart = isAutostartEnabled();
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = wndProcStatic;
+    wc.hInstance = hInst;
+    wc.lpszClassName = kHiddenClass;
+    wc.hIcon = static_cast<HICON>(LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP)));
+    if (!RegisterClassExW(&wc)) return 1;
+
+    hwnd_ = CreateWindowExW(0, kHiddenClass, L"Keyswitch", WS_OVERLAPPEDWINDOW,
+                            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                            nullptr, nullptr, hInst, this);
+    if (!hwnd_) return 1;
+
+    hook_.setEnabled(settings_.enabled);
+    if (!hook_.install(hwnd_, WM_APP_KEY_EVENT, &buffer_,
+                       [this](const std::wstring& word, unsigned vk) {
+                           return predictBoundaryAction(word, vk);
+                       },
+                       [this]() { undo_.valid = false; })) {
+        // Without a hook auto-switching cannot work; still run tray so the
+        // user can exit cleanly.
+    }
+
+    tray_ui::add(hwnd_, hInst);
+    hotkeysRegistered_ = false;
+    registerAllHotkeys(true);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    cleanup();
+    return 0;
+}
+
+void App::cleanup() {
+    if (hotkeysRegistered_ && hwnd_) {
+        unregisterHotkey(hwnd_, ID_HOTKEY_CONVERT);
+        unregisterHotkey(hwnd_, ID_HOTKEY_UNDO);
+        hotkeysRegistered_ = false;
+    }
+    hook_.uninstall();
+    if (hwnd_) {
+        tray_ui::remove(hwnd_);
+        DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    }
+    buffer_.reset();
+    undo_ = UndoSnapshot{};
+}
+
+LRESULT CALLBACK App::wndProcStatic(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    App* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = static_cast<App*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self) return self->wndProc(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case tray_ui::WM_APP_TRAY: {
+            UINT ev = LOWORD(lParam);
+            if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+                int cmd = tray_ui::showMenu(hwnd, settings_.enabled, isAutostartEnabled());
+                if (cmd) handleTrayCommand(cmd);
+            } else if (ev == WM_LBUTTONDBLCLK) {
+                showSettings();
+            }
+            return 0;
+        }
+        case WM_HOTKEY: {
+            if (wParam == ID_HOTKEY_CONVERT)
+                handleManualConvert();
+            else if (wParam == ID_HOTKEY_UNDO)
+                handleUndo();
+            return 0;
+        }
+        case WM_APP_KEY_EVENT:
+            processHookEvents();
+            return 0;
+        case WM_APP_SHOW_SETTINGS:
+            showSettings();
+            return 0;
+        case WM_ENDSESSION:
+            if (wParam) PostQuitMessage(0);
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        case WM_NCDESTROY:
+            if (hwnd == hwnd_) hwnd_ = nullptr;
+            break;
+        case WM_CLOSE:
+            if (hotkeysRegistered_) {
+                unregisterHotkey(hwnd, ID_HOTKEY_CONVERT);
+                unregisterHotkey(hwnd, ID_HOTKEY_UNDO);
+                hotkeysRegistered_ = false;
+            }
+            tray_ui::remove(hwnd);
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool App::isAllowedForeground(HWND fg) {
+    if (!fg) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) return false; // our own windows
+    if (rules::isBlockedContext(fg)) return false;
+    return true;
+}
+
+App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
+    (void)fg;
+    ActionPlan plan;
+    if (word.empty() || !rules::isSafeForAutoSwitch(word)) return plan;
+
+    HKL before = layout_switcher::currentForegroundHKL();
+    plan.before = before;
+    plan.after = before;
+
+    // E2 first: double capital at the start of a word.
+    std::wstring fixed;
+    if (rules::fixDoubleCapital(word, fixed)) {
+        Lang lang = converter::hasCyrillic(fixed) ? Lang::Ru : Lang::En;
+        if (detector::looksValid(fixed, lang)) {
+            plan.act = true;
+            plan.replacement = fixed;
+            plan.layoutSwitch = false;
+            plan.target = lang;
+            return plan;
+        }
+    }
+
+    // A1: layout detection.
+    detector::Decision d = detector::detect(word, layout_switcher::langOf(before));
+    if (d == detector::Decision::Keep) return plan;
+
+    bool cyr = converter::hasCyrillic(word);
+    bool lat = converter::hasLatin(word);
+    if (cyr == lat) return plan; // mixed script or no letters
+    Lang src = cyr ? Lang::Ru : Lang::En;
+    Lang target = (d == detector::Decision::SwitchToRu) ? Lang::Ru : Lang::En;
+    if (src == target) return plan;
+    std::wstring repl = converter::convert(word, src, target);
+    if (repl == word) return plan;
+
+    plan.act = true;
+    plan.replacement = repl;
+    plan.layoutSwitch = true;
+    plan.target = target;
+    plan.after = layout_switcher::findLayoutFor(target);
+    return plan;
+}
+
+bool App::predictBoundaryAction(const std::wstring& word, unsigned vk) {
+    (void)vk;
+    if (!settings_.enabled) return false;
+    HWND fg = GetForegroundWindow();
+    if (!isAllowedForeground(fg)) return false;
+    if (!rules::isSafeForAutoSwitch(word)) return false;
+    ActionPlan plan = decideAction(word, fg);
+    return plan.act;
+}
+
+void App::processHookEvents() {
+    HookEvent ev;
+    while (hook_.popEvent(ev)) {
+        if (ev.kind == HookEvent::Kind::Reset) {
+            undo_.valid = false;
+            continue;
+        }
+        HWND fg = GetForegroundWindow();
+        bool allowed = settings_.enabled && isAllowedForeground(fg) &&
+                       rules::isSafeForAutoSwitch(ev.word);
+        ActionPlan plan;
+        if (allowed) plan = decideAction(ev.word, fg);
+
+        if (ev.kind == HookEvent::Kind::ControlBoundary) {
+            if (!plan.act) {
+                // The key was swallowed by the hook, so re-inject the separator.
+                injector::sendKey(ev.separatorVk);
+                undo_.valid = false;
+                continue;
+            }
+            injector::sendReplacement(ev.word.size(), plan.replacement, 0, ev.separatorVk);
+            if (plan.layoutSwitch && plan.after)
+                layout_switcher::switchToHKL(plan.after);
+            undo_.valid = false; // caret moved to a new line/tab stop
+            if (settings_.sound) sound::play();
+            continue;
+        }
+
+        // PrintableBoundary: the separator was already delivered to the target
+        // application. Give it a moment to process the key, then replace both
+        // the word and the separator.
+        if (!plan.act) {
+            undo_.valid = false;
+            continue;
+        }
+        Sleep(18);
+        injector::sendReplacement(ev.word.size() + 1, plan.replacement, ev.separatorChar, 0);
+        if (plan.layoutSwitch && plan.after)
+            layout_switcher::switchToHKL(plan.after);
+
+        UndoSnapshot snap;
+        snap.valid = true;
+        snap.original = ev.word;
+        snap.replaced = plan.replacement;
+        snap.layoutBefore = plan.before;
+        snap.layoutAfter = plan.after;
+        snap.trailingChar = ev.separatorChar;
+        snap.foreground = fg;
+        undo_ = snap;
+        if (settings_.sound) sound::play();
+    }
+}
+
+void App::handleManualConvert() {
+    HWND fg = GetForegroundWindow();
+    if (!isAllowedForeground(fg)) return;
+    waitForHotkeyReleased(settings_.hotkeyConvert.vk);
+
+    std::wstring word = buffer_.word();
+    if (!word.empty()) {
+        if (!rules::isSafeForAutoSwitch(word)) return;
+        bool cyr = converter::hasCyrillic(word);
+        bool lat = converter::hasLatin(word);
+        if (cyr == lat) return;
+        Lang from = cyr ? Lang::Ru : Lang::En;
+        Lang to = converter::opposite(from);
+        std::wstring repl = converter::convert(word, from, to);
+        if (repl == word) return;
+
+        HKL before = layout_switcher::currentForegroundHKL();
+        HKL after = layout_switcher::findLayoutFor(to);
+        buffer_.reset();
+        injector::sendReplacement(word.size(), repl, 0, 0);
+        layout_switcher::switchToLang(to);
+
+        UndoSnapshot snap;
+        snap.valid = true;
+        snap.original = word;
+        snap.replaced = repl;
+        snap.layoutBefore = before;
+        snap.layoutAfter = after;
+        snap.trailingChar = 0;
+        snap.foreground = fg;
+        undo_ = snap;
+        if (settings_.sound) sound::play();
+        return;
+    }
+
+    handleManualConvertSelection(fg);
+}
+
+void App::handleManualConvertSelection(HWND fg) {
+    (void)fg;
+    SavedClipboard saved;
+    if (!clipboard_safe::saveClipboard(saved)) return;
+
+    DWORD seqBefore = GetClipboardSequenceNumber();
+    bool sentC = injector::sendCtrlKey('C');
+    if (!sentC) {
+        clipboard_safe::restoreClipboard(saved);
+        return;
+    }
+
+    bool changed = false;
+    for (int i = 0; i < 30; ++i) {
+        Sleep(10);
+        if (GetClipboardSequenceNumber() != seqBefore) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed) {
+        clipboard_safe::restoreClipboard(saved);
+        return;
+    }
+
+    std::wstring text;
+    if (clipboard_safe::readClipboardText(text) && !text.empty()) {
+        bool cyr = converter::hasCyrillic(text);
+        bool lat = converter::hasLatin(text);
+        if (cyr != lat) {
+            Lang from = cyr ? Lang::Ru : Lang::En;
+            Lang to = converter::opposite(from);
+            std::wstring conv = converter::convert(text, from, to);
+            if (conv != text && clipboard_safe::setClipboardText(conv)) {
+                injector::sendCtrlKey('V');
+                Sleep(250);
+                layout_switcher::switchToLang(to);
+                undo_.valid = false;
+                if (settings_.sound) sound::play();
+            }
+        }
+    }
+    Sleep(10);
+    clipboard_safe::restoreClipboard(saved);
+}
+
+void App::handleUndo() {
+    if (!undo_.valid) return;
+    HWND fg = GetForegroundWindow();
+    if (fg != undo_.foreground) {
+        undo_.valid = false;
+        return;
+    }
+    waitForHotkeyReleased(settings_.hotkeyUndo.vk);
+    UndoSnapshot snap = undo_;
+    undo_.valid = false;
+    if (snap.trailingChar != 0)
+        injector::sendReplacement(snap.replaced.size() + 1, snap.original,
+                                  snap.trailingChar, 0);
+    else
+        injector::sendReplacement(snap.replaced.size(), snap.original, 0, 0);
+    if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+    if (settings_.sound) sound::play();
+}
+
+void App::handleTrayCommand(int cmd) {
+    switch (cmd) {
+        case tray_ui::IDM_TOGGLE_ENABLED: {
+            Settings next = settings_;
+            next.enabled = !settings_.enabled;
+            applySettings(next);
+            break;
+        }
+        case tray_ui::IDM_SETTINGS:
+            showSettings();
+            break;
+        case tray_ui::IDM_TOGGLE_AUTOSTART: {
+            Settings next = settings_;
+            next.autostart = !isAutostartEnabled();
+            applySettings(next);
+            break;
+        }
+        case tray_ui::IDM_EXIT:
+            PostQuitMessage(0);
+            break;
+        default:
+            break;
+    }
+}
+
+void App::registerAllHotkeys(bool warn) {
+    if (!hwnd_) return;
+    unregisterHotkey(hwnd_, ID_HOTKEY_CONVERT);
+    unregisterHotkey(hwnd_, ID_HOTKEY_UNDO);
+    hotkeyConvertOk_ = registerHotkey(hwnd_, ID_HOTKEY_CONVERT, settings_.hotkeyConvert);
+    hotkeyUndoOk_ = registerHotkey(hwnd_, ID_HOTKEY_UNDO, settings_.hotkeyUndo);
+    hotkeysRegistered_ = true;
+    if (warn && (!hotkeyConvertOk_ || !hotkeyUndoOk_)) {
+        MessageBoxW(nullptr,
+                    L"Не удалось зарегистрировать одну из горячих клавиш: возможно, "
+                    L"она уже занята другой программой. Её можно изменить в настройках.",
+                    L"Keyswitch", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
+
+void App::showSettings() {
+    if (settingsOpen_) return;
+    settingsOpen_ = true;
+    // Release global hotkeys while the dialog is open so the user can capture
+    // any combination (including the currently assigned ones).
+    if (hotkeysRegistered_ && hwnd_) {
+        unregisterHotkey(hwnd_, ID_HOTKEY_CONVERT);
+        unregisterHotkey(hwnd_, ID_HOTKEY_UNDO);
+        hotkeysRegistered_ = false;
+    }
+    showSettingsDialog(hInst_, hwnd_, settings_,
+                       [this](const Settings& s) { applySettings(s); });
+    if (!hotkeysRegistered_) registerAllHotkeys(true);
+    settingsOpen_ = false;
+}
+
+void App::applySettings(const Settings& next) {
+    Settings s = next;
+    if (s.autostart != isAutostartEnabled()) {
+        setAutostart(s.autostart);
+    }
+    s.autostart = isAutostartEnabled();
+
+    bool hotkeysChanged = (s.hotkeyConvert != settings_.hotkeyConvert) ||
+                          (s.hotkeyUndo != settings_.hotkeyUndo) ||
+                          !hotkeysRegistered_;
+    settings_ = s;
+    hook_.setEnabled(settings_.enabled);
+    if (!settings_.enabled) buffer_.reset();
+    if (!settingsOpen_ && hotkeysChanged) registerAllHotkeys(false);
+    if (!saveSettingsFile(settingsFilePath(), settings_) && !saveWarned_) {
+        saveWarned_ = true;
+        MessageBoxW(nullptr,
+                    L"Не удалось сохранить Keyswitch.ini рядом с программой. "
+                    L"Настройки будут действовать до выхода.",
+                    L"Keyswitch", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
