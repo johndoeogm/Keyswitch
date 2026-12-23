@@ -94,10 +94,14 @@ Hotkey defaultHotkeyConvert() {
 
 Hotkey defaultHotkeyUndo() {
     Hotkey hk;
-    hk.vk = 'Z';
+    hk.vk = VK_PAUSE;
     hk.ctrl = true;
-    hk.shift = true;
+    hk.shift = false;
     return hk;
+}
+
+bool isCtrlPauseHotkey(const Hotkey& hk) {
+    return hk.vk == VK_PAUSE && hk.ctrl && !hk.alt && !hk.shift && !hk.win;
 }
 
 std::wstring hotkeyToString(const Hotkey& hk) {
@@ -157,6 +161,10 @@ bool hotkeyFromString(const std::wstring& text, Hotkey& out) {
 
 bool registerHotkey(HWND hwnd, int id, const Hotkey& hk) {
     if (!hwnd || !hk.valid()) return false;
+    // Ctrl+Pause/Ctrl+Break is handled in the low-level keyboard hook:
+    // RegisterHotKey does not reliably receive it (Ctrl+Break may arrive as
+    // VK_CANCEL instead of VK_PAUSE).
+    if (isCtrlPauseHotkey(hk)) return true;
     UINT mods = 0;
     if (hk.ctrl) mods |= MOD_CONTROL;
     if (hk.alt) mods |= MOD_ALT;

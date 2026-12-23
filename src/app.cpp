@@ -24,18 +24,50 @@ constexpr wchar_t kHiddenClass[] = L"KeyswitchHiddenWnd";
 // before injecting input. WM_HOTKEY arrives on key-down, so the modifiers are
 // often still physically held; injecting backspace/text under held Ctrl/Shift
 // would be misread as shortcuts.
+void pumpHookMessages() {
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            return;
+        }
+        // Ignore hotkey repeats while waiting to avoid re-entering handlers.
+        if (msg.message == WM_HOTKEY) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+bool isHotkeyDown(unsigned triggerVk) {
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
+        (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
+        (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
+        (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+        (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)
+        return true;
+    // Pause/Break does not repeat characters, and its async key state can be
+    // unreliable; only modifiers need to be released before injecting text.
+    if (!triggerVk || triggerVk == VK_PAUSE || triggerVk == VK_CANCEL) return false;
+    return (GetAsyncKeyState(static_cast<int>(triggerVk)) & 0x8000) != 0;
+}
+
 void waitForHotkeyReleased(unsigned triggerVk) {
     for (int i = 0; i < 120; ++i) {
-        bool down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
-                    (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
-                    (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
-                    (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
-                    (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
-        if (!down && triggerVk && (GetAsyncKeyState(static_cast<int>(triggerVk)) & 0x8000) != 0)
-            down = true;
-        if (!down) return;
+        // The low-level keyboard hook lives on this thread; pump its messages
+        // so key-up events are processed instead of stalling until timeout.
+        pumpHookMessages();
+        if (!isHotkeyDown(triggerVk)) return;
         Sleep(5);
     }
+}
+
+bool hasConvertibleLayoutSymbol(const std::wstring& text) {
+    for (wchar_t c : text) {
+        if (!converter::isLayoutSymbol(c)) continue;
+        wchar_t mapped = converter::mapChar(c, Lang::En, Lang::Ru);
+        if (mapped >= 0x0400 && mapped <= 0x04FF) return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -86,6 +118,7 @@ int App::run(HINSTANCE hInst) {
 }
 
 void App::cleanup() {
+    closeSettingsDialog();
     if (hotkeysRegistered_ && hwnd_) {
         unregisterHotkey(hwnd_, ID_HOTKEY_CONVERT);
         unregisterHotkey(hwnd_, ID_HOTKEY_UNDO);
@@ -118,7 +151,7 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case tray_ui::WM_APP_TRAY: {
             UINT ev = LOWORD(lParam);
-            if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+            if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP) {
                 int cmd = tray_ui::showMenu(hwnd, settings_.enabled, isAutostartEnabled());
                 if (cmd) handleTrayCommand(cmd);
             } else if (ev == WM_LBUTTONDBLCLK) {
@@ -139,8 +172,13 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_SHOW_SETTINGS:
             showSettings();
             return 0;
+        case WM_QUERYENDSESSION:
+            return TRUE;
         case WM_ENDSESSION:
-            if (wParam) PostQuitMessage(0);
+            if (wParam) {
+                closeSettingsDialog();
+                PostQuitMessage(0);
+            }
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -149,6 +187,7 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (hwnd == hwnd_) hwnd_ = nullptr;
             break;
         case WM_CLOSE:
+            closeSettingsDialog();
             if (hotkeysRegistered_) {
                 unregisterHotkey(hwnd, ID_HOTKEY_CONVERT);
                 unregisterHotkey(hwnd, ID_HOTKEY_UNDO);
@@ -198,7 +237,8 @@ App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
 
     bool cyr = converter::hasCyrillic(word);
     bool lat = converter::hasLatin(word);
-    if (cyr == lat) return plan; // mixed script or no letters
+    if (cyr && lat) return plan; // mixed script
+    if (!cyr && !lat && !hasConvertibleLayoutSymbol(word)) return plan;
     Lang src = cyr ? Lang::Ru : Lang::En;
     Lang target = (d == detector::Decision::SwitchToRu) ? Lang::Ru : Lang::En;
     if (src == target) return plan;
@@ -230,6 +270,10 @@ void App::processHookEvents() {
             undo_.valid = false;
             continue;
         }
+        if (ev.kind == HookEvent::Kind::UndoHotkey) {
+            if (isCtrlPauseHotkey(settings_.hotkeyUndo)) handleUndo();
+            continue;
+        }
         HWND fg = GetForegroundWindow();
         bool allowed = settings_.enabled && isAllowedForeground(fg) &&
                        rules::isSafeForAutoSwitch(ev.word);
@@ -259,9 +303,17 @@ void App::processHookEvents() {
             continue;
         }
         Sleep(18);
-        injector::sendReplacement(ev.word.size() + 1, plan.replacement, ev.separatorChar, 0);
+        wchar_t outSep = ev.separatorChar;
+        if (plan.layoutSwitch)
+            outSep = converter::mapBoundaryChar(outSep,
+                                                converter::opposite(plan.target),
+                                                plan.target);
+        injector::sendReplacement(ev.word.size() + 1, plan.replacement, outSep, 0);
         if (plan.layoutSwitch && plan.after)
             layout_switcher::switchToHKL(plan.after);
+        // Remember the text that is actually in the editor now.
+        buffer_.setLastWord(plan.replacement);
+        buffer_.setLastSeparator(outSep);
 
         UndoSnapshot snap;
         snap.valid = true;
@@ -269,7 +321,8 @@ void App::processHookEvents() {
         snap.replaced = plan.replacement;
         snap.layoutBefore = plan.before;
         snap.layoutAfter = plan.after;
-        snap.trailingChar = ev.separatorChar;
+        snap.originalTrailing = ev.separatorChar;
+        snap.replacedTrailing = outSep;
         snap.foreground = fg;
         undo_ = snap;
         if (settings_.sound) sound::play();
@@ -282,11 +335,17 @@ void App::handleManualConvert() {
     waitForHotkeyReleased(settings_.hotkeyConvert.vk);
 
     std::wstring word = buffer_.word();
+    wchar_t trailing = 0;
+    if (word.empty() && buffer_.hasLastWord()) {
+        word = buffer_.lastWord();
+        trailing = buffer_.lastSeparator();
+    }
     if (!word.empty()) {
-        if (!rules::isSafeForAutoSwitch(word)) return;
+        if (!rules::isSafeForManualSwitch(word)) return;
         bool cyr = converter::hasCyrillic(word);
         bool lat = converter::hasLatin(word);
-        if (cyr == lat) return;
+        if (cyr && lat) return;
+        if (!cyr && !lat && !hasConvertibleLayoutSymbol(word)) return;
         Lang from = cyr ? Lang::Ru : Lang::En;
         Lang to = converter::opposite(from);
         std::wstring repl = converter::convert(word, from, to);
@@ -294,8 +353,11 @@ void App::handleManualConvert() {
 
         HKL before = layout_switcher::currentForegroundHKL();
         HKL after = layout_switcher::findLayoutFor(to);
+        wchar_t outTrailing = trailing;
+        if (trailing != 0)
+            outTrailing = converter::mapBoundaryChar(trailing, from, to);
         buffer_.reset();
-        injector::sendReplacement(word.size(), repl, 0, 0);
+        injector::sendReplacement(word.size() + (trailing ? 1 : 0), repl, outTrailing, 0);
         layout_switcher::switchToLang(to);
 
         UndoSnapshot snap;
@@ -304,7 +366,8 @@ void App::handleManualConvert() {
         snap.replaced = repl;
         snap.layoutBefore = before;
         snap.layoutAfter = after;
-        snap.trailingChar = 0;
+        snap.originalTrailing = trailing;
+        snap.replacedTrailing = outTrailing;
         snap.foreground = fg;
         undo_ = snap;
         if (settings_.sound) sound::play();
@@ -343,7 +406,8 @@ void App::handleManualConvertSelection(HWND fg) {
     if (clipboard_safe::readClipboardText(text) && !text.empty()) {
         bool cyr = converter::hasCyrillic(text);
         bool lat = converter::hasLatin(text);
-        if (cyr != lat) {
+        if (!(cyr && lat) &&
+            (cyr != lat || hasConvertibleLayoutSymbol(text))) {
             Lang from = cyr ? Lang::Ru : Lang::En;
             Lang to = converter::opposite(from);
             std::wstring conv = converter::convert(text, from, to);
@@ -367,15 +431,25 @@ void App::handleUndo() {
         undo_.valid = false;
         return;
     }
-    waitForHotkeyReleased(settings_.hotkeyUndo.vk);
-    UndoSnapshot snap = undo_;
-    undo_.valid = false;
-    if (snap.trailingChar != 0)
-        injector::sendReplacement(snap.replaced.size() + 1, snap.original,
-                                  snap.trailingChar, 0);
-    else
-        injector::sendReplacement(snap.replaced.size(), snap.original, 0, 0);
-    if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+    UndoSnapshot& snap = undo_;
+    if (!snap.undone) {
+        // First press: restore the original text/layout/separator. Held
+        // modifiers are released inside the same input batch, so Ctrl does not
+        // need to be physically released before undo starts.
+        size_t shown = snap.replaced.size() + (snap.replacedTrailing != 0 ? 1 : 0);
+        injector::sendReplacement(shown, snap.original,
+                                  snap.originalTrailing, 0, true);
+        if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+        snap.undone = true;
+    } else {
+        // Second press: redo the conversion.
+        size_t shown = snap.original.size() + (snap.originalTrailing != 0 ? 1 : 0);
+        injector::sendReplacement(shown, snap.replaced,
+                                  snap.replacedTrailing, 0, true);
+        if (snap.layoutAfter) layout_switcher::switchToHKL(snap.layoutAfter);
+        else if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+        snap.undone = false;
+    }
     if (settings_.sound) sound::play();
 }
 

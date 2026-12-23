@@ -19,6 +19,7 @@ struct Hotkey {
 
 Hotkey defaultHotkeyConvert();
 Hotkey defaultHotkeyUndo();
+bool isCtrlPauseHotkey(const Hotkey& hk);
 
 std::wstring hotkeyToString(const Hotkey& hk);
 bool hotkeyFromString(const std::wstring& text, Hotkey& out);

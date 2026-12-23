@@ -180,11 +180,20 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_SYSCHAR:
             if (g_dlg.captureTarget) return 0;
             break;
+        case WM_QUERYENDSESSION:
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wParam) {
+                g_dlg.captureTarget = 0;
+                DestroyWindow(hwnd);
+            }
+            return 0;
         case WM_CLOSE:
             g_dlg.captureTarget = 0;
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
+            if (g_dlg.hwnd == hwnd) g_dlg.hwnd = nullptr;
             PostQuitMessage(0);
             return 0;
     }
@@ -218,14 +227,24 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
-    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
-    if (owner) {
-        RECT orc{};
-        if (GetWindowRect(owner, &orc)) {
-            x = orc.left + ((orc.right - orc.left) - w) / 2;
-            y = orc.top + ((orc.bottom - orc.top) - h) / 2;
-        }
+    // Open in the bottom-right corner of the work area (above the taskbar)
+    // on the monitor where the mouse cursor currently is.
+    POINT cursor{};
+    if (!GetCursorPos(&cursor)) cursor = POINT{0, 0};
+    HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT work{};
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        work = mi.rcWork;
+    } else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        work = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
+    constexpr int kMargin = 12;
+    int x = work.right - w - kMargin;
+    int y = work.bottom - h - kMargin;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
     HWND hwnd = CreateWindowExW(0, L"KeyswitchSettingsWnd", L"Keyswitch — настройки",
                                 style | WS_VISIBLE, x, y, w, h, owner, nullptr,
                                 static_cast<HINSTANCE>(hInstance), nullptr);
@@ -286,6 +305,13 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    // The nested loop can also end because the application is exiting
+    // (WM_ENDSESSION / PostQuitMessage from the main window). Make sure the
+    // settings window does not survive the shutdown.
+    if (g_dlg.hwnd && IsWindow(g_dlg.hwnd)) {
+        g_dlg.captureTarget = 0;
+        DestroyWindow(g_dlg.hwnd);
+    }
     // If WM_QUIT arrived because the owner (hidden main window) was destroyed,
     // our dialog was destroyed together with it and this nested loop consumed
     // the quit message; post a fresh WM_QUIT so the outer main loop exits too.
@@ -299,4 +325,12 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     bool result = g_dlg.applied;
     g_dlg = DialogState{};
     return result;
+}
+
+void closeSettingsDialog() {
+    if (g_dlg.hwnd && IsWindow(g_dlg.hwnd)) {
+        g_dlg.captureTarget = 0;
+        DestroyWindow(g_dlg.hwnd);
+    }
+    g_dlg.hwnd = nullptr;
 }

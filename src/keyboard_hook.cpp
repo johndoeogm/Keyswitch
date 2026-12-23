@@ -5,13 +5,18 @@
 #endif
 #include <windows.h>
 
+#include "converter.h"
 #include "injector.h"
 #include "unicode_case.h"
 
 KeyboardHook* KeyboardHook::s_instance = nullptr;
 
 bool KeyboardHook::isWordChar(wchar_t c) {
-    return uc::isLetter(c) || (c >= L'0' && c <= L'9');
+    // Layout punctuation (".", ",", "/", "[", ...) belongs to the current
+    // token so that words mistyped in the other layout ("ufl.rf" -> "гадюка")
+    // are analyzed and converted as a whole instead of being split.
+    return uc::isLetter(c) || (c >= L'0' && c <= L'9') ||
+           converter::isLayoutSymbol(c);
 }
 
 bool KeyboardHook::classifyBoundary(wchar_t c) const {
@@ -90,6 +95,7 @@ void KeyboardHook::uninstall() {
         hook_ = nullptr;
     }
     if (s_instance == this) s_instance = nullptr;
+    ctrlPauseDown_ = false;
     events_.clear();
 }
 
@@ -136,10 +142,13 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
         return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
                               static_cast<LPARAM>(lParam));
 
+    unsigned vk = k->vkCode;
     bool keyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-    if (!keyDown)
+    if (!keyDown) {
+        if (vk == VK_PAUSE || vk == VK_CANCEL) ctrlPauseDown_ = false;
         return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
                               static_cast<LPARAM>(lParam));
+    }
 
     HWND fg = GetForegroundWindow();
     if (fg != lastForeground_) {
@@ -150,7 +159,6 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
         push(std::move(ev));
     }
 
-    unsigned vk = k->vkCode;
     if (isModifierOnlyKey(vk))
         return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
                               static_cast<LPARAM>(lParam));
@@ -159,11 +167,25 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                     vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL;
     bool heldAlt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
                    vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
+    bool heldShift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     bool heldWin = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
                    (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
 
+    // Ctrl+Pause/Ctrl+Break is handled here because RegisterHotKey does not
+    // receive it reliably (the key may be reported as VK_CANCEL).
+    if (heldCtrl && !heldAlt && !heldShift && !heldWin &&
+        (vk == VK_PAUSE || vk == VK_CANCEL)) {
+        if (!ctrlPauseDown_) {
+            ctrlPauseDown_ = true;
+            HookEvent ev;
+            ev.kind = HookEvent::Kind::UndoHotkey;
+            push(std::move(ev));
+        }
+        return 1; // swallow Ctrl+Break
+    }
+
     // Modifier combos are never analyzed and never invalidate the undo snapshot
-    // (undo itself is a Ctrl+Shift+... hotkey delivered as WM_HOTKEY).
+    // (undo itself is delivered via HookEvent or WM_HOTKEY).
     if (heldCtrl || heldAlt || heldWin) {
         if (buffer_) buffer_->reset();
         return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
@@ -236,13 +258,19 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                                   static_cast<LPARAM>(lParam));
         }
         if (classifyBoundary(ch)) {
-            if (buffer_ && !buffer_->empty()) {
-                HookEvent ev;
-                ev.kind = HookEvent::Kind::PrintableBoundary;
-                ev.word = buffer_->word();
-                ev.separatorChar = ch;
-                buffer_->reset();
-                push(std::move(ev));
+            if (buffer_) {
+                if (!buffer_->empty()) {
+                    HookEvent ev;
+                    ev.kind = HookEvent::Kind::PrintableBoundary;
+                    ev.word = buffer_->word();
+                    ev.separatorChar = ch;
+                    buffer_->commitBoundary(ch);
+                    push(std::move(ev));
+                } else {
+                    // A second separator moves the caret away from the last
+                    // remembered token.
+                    buffer_->commitBoundary(0);
+                }
             }
             // Separator itself passes through untouched.
             return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),

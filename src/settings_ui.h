@@ -10,3 +10,6 @@ typedef HWND__* HWND;
 // "ОК" with the edited settings. Returns true if onApply was called at least once.
 bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
                         const std::function<void(const Settings&)>& onApply);
+
+// Closes the settings window if it is currently open (used on app shutdown).
+void closeSettingsDialog();

@@ -33,6 +33,11 @@ TEST(e2_no_change_cases) {
 TEST(h1_token_filters) {
     CHECK(rules::isSafeForAutoSwitch(L"ghbdtn"));
     CHECK(rules::isSafeForAutoSwitch(L"привет"));
+    CHECK(rules::isSafeForAutoSwitch(L"ufl.rf"));
+    CHECK(rules::isSafeForAutoSwitch(L"ghbdtn/"));
+    CHECK(rules::isSafeForAutoSwitch(L"`;"));
+    CHECK(!rules::isSafeForAutoSwitch(L"a/b"));
+    CHECK(!rules::isSafeForAutoSwitch(L"."));
     CHECK(!rules::isSafeForAutoSwitch(L"ghbdtn1"));
     CHECK(!rules::isSafeForAutoSwitch(L"test@example.com"));
     CHECK(!rules::isSafeForAutoSwitch(L"http://example.com"));
@@ -42,15 +47,26 @@ TEST(h1_token_filters) {
     CHECK(rules::isUrlLikeToken(L"a@b"));
     CHECK(rules::hasForbiddenTokenChars(L"abc123"));
     CHECK(!rules::hasForbiddenTokenChars(L"abc"));
+
+    // Single letters are manual-only.
+    CHECK(!rules::isSafeForAutoSwitch(L"b"));
+    CHECK(!rules::isSafeForAutoSwitch(L"и"));
+    CHECK(rules::isSafeForManualSwitch(L"b"));
+    CHECK(rules::isSafeForManualSwitch(L"и"));
+    CHECK(rules::isSafeForManualSwitch(L"ghbdtn"));
+    CHECK(!rules::isSafeForManualSwitch(L"."));
+    CHECK(!rules::isSafeForManualSwitch(L"1"));
+    CHECK(!rules::isSafeForManualSwitch(L""));
+    CHECK(!rules::isSafeForManualSwitch(L"a/b"));
 }
 
 TEST(hotkeys_serialization) {
     Hotkey hk = defaultHotkeyConvert();
     CHECK_EQ_STR(hotkeyToString(hk), L"PAUSE");
-    CHECK_EQ_STR(hotkeyToString(defaultHotkeyUndo()), L"CTRL+SHIFT+Z");
+    CHECK_EQ_STR(hotkeyToString(defaultHotkeyUndo()), L"CTRL+PAUSE");
 
     Hotkey parsed;
-    CHECK(hotkeyFromString(L"ctrl+shift+z", parsed));
+    CHECK(hotkeyFromString(L"ctrl+pause", parsed));
     CHECK(parsed == defaultHotkeyUndo());
     CHECK(hotkeyFromString(L"PAUSE", parsed));
     CHECK(parsed == defaultHotkeyConvert());
@@ -110,4 +126,39 @@ TEST(input_buffer_basic) {
     CHECK(b.empty());
     b.reset();
     CHECK(b.empty());
+}
+
+TEST(input_buffer_last_word) {
+    InputBuffer b;
+    b.append(L'b');
+    b.commitBoundary(L' ');
+    CHECK(b.empty());
+    CHECK(b.hasLastWord());
+    CHECK_EQ_STR(b.lastWord(), L"b");
+    CHECK(b.lastSeparator() == L' ');
+
+    // Typing and deleting a new token keeps the previous one remembered.
+    b.append(L'x');
+    b.backspace();
+    CHECK(b.hasLastWord());
+    CHECK_EQ_STR(b.lastWord(), L"b");
+    // Backspacing the separator itself forgets the previous token.
+    b.backspace();
+    CHECK(!b.hasLastWord());
+    CHECK(b.lastSeparator() == 0);
+
+    // Auto-conversion updates the remembered token.
+    b.append(L'g');
+    b.commitBoundary(L' ');
+    b.setLastWord(L"п");
+    CHECK_EQ_STR(b.lastWord(), L"п");
+    CHECK(b.lastSeparator() == L' ');
+
+    // A second separator moves the caret away from the token.
+    b.commitBoundary(L' ');
+    CHECK(!b.hasLastWord());
+    b.append(L'q');
+    b.commitBoundary(L' ');
+    b.reset();
+    CHECK(!b.hasLastWord());
 }

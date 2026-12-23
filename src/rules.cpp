@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "converter.h"
 #include "unicode_case.h"
 
 #ifndef NOMINMAX
@@ -42,10 +43,11 @@ bool hasForbiddenTokenChars(const std::wstring& word) {
     if (word.empty()) return true;
     for (wchar_t c : word) {
         if (c >= L'0' && c <= L'9') return true;
-        if (c == L'@' || c == L':' || c == L'/' || c == L'\\' || c == L'.' ||
-            c == L'_' || c == L'-' || c == L'=' || c == L'&' || c == L'?' ||
-            c == L'%' || c == L'#')
-            return true;
+        if (isCyr(c) || isLat(c)) continue;
+        // Layout punctuation is part of mistyped words ("ufl.rf"), so it is
+        // allowed here and filtered more precisely below.
+        if (converter::isLayoutSymbol(c)) continue;
+        return true;
     }
     return false;
 }
@@ -58,20 +60,50 @@ bool isUrlLikeToken(const std::wstring& word) {
     if (lower.find(L"www") != std::wstring::npos) return true;
     if (lower.find(L"://") != std::wstring::npos) return true;
     if (lower.find(L'@') != std::wstring::npos) return true;
-    if (lower.find(L'/') != std::wstring::npos ||
-        lower.find(L'\\') != std::wstring::npos)
-        return true;
+    // A trailing "/" may be a Russian period typed in the wrong layout
+    // ("ghbdtn/" -> "привет."); any other slash means a path or URL.
+    size_t slash = lower.find(L'/');
+    if (slash != std::wstring::npos && slash != lower.size() - 1) return true;
+    if (lower.find(L'\\') != std::wstring::npos) return true;
     return false;
 }
 
 bool isSafeForAutoSwitch(const std::wstring& word) {
-    if (word.empty()) return false;
+    if (word.size() < 2) return false;
     if (hasForbiddenTokenChars(word)) return false;
     if (isUrlLikeToken(word)) return false;
+    bool hasLetter = false;
+    bool hasConvertibleSymbol = false;
     for (wchar_t c : word) {
-        if (!isCyr(c) && !isLat(c)) return false;
+        if (isCyr(c) || isLat(c)) {
+            hasLetter = true;
+            continue;
+        }
+        if (!converter::isLayoutSymbol(c)) return false;
+        // Symbol-only words such as "`;" (ёж) or "." (ю) are valid candidates.
+        if (isCyr(converter::mapChar(c, Lang::En, Lang::Ru)))
+            hasConvertibleSymbol = true;
     }
-    return true;
+    return hasLetter || hasConvertibleSymbol;
+}
+
+bool isSafeForManualSwitch(const std::wstring& word) {
+    if (word.empty()) return false;
+    if (word.size() == 1 && !isCyr(word[0]) && !isLat(word[0])) return false;
+    if (hasForbiddenTokenChars(word)) return false;
+    if (isUrlLikeToken(word)) return false;
+    bool hasLetter = false;
+    bool hasConvertibleSymbol = false;
+    for (wchar_t c : word) {
+        if (isCyr(c) || isLat(c)) {
+            hasLetter = true;
+            continue;
+        }
+        if (!converter::isLayoutSymbol(c)) return false;
+        if (isCyr(converter::mapChar(c, Lang::En, Lang::Ru)))
+            hasConvertibleSymbol = true;
+    }
+    return hasLetter || hasConvertibleSymbol;
 }
 
 bool isPasswordField(HWND foreground) {

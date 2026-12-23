@@ -10,7 +10,7 @@ struct HWND__;
 typedef HWND__* HWND;
 
 struct HookEvent {
-    enum class Kind { PrintableBoundary, ControlBoundary, Reset };
+    enum class Kind { PrintableBoundary, ControlBoundary, Reset, UndoHotkey };
     Kind kind = Kind::Reset;
     std::wstring word;          // word snapshot at boundary
     wchar_t separatorChar = 0;  // for printable boundary (space/punctuation)
@@ -63,4 +63,5 @@ private:
     std::deque<HookEvent> events_;
 
     HWND lastForeground_ = nullptr;
+    bool ctrlPauseDown_ = false;
 };

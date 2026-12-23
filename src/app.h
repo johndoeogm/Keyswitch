@@ -17,11 +17,13 @@ constexpr UINT WM_APP_SHOW_SETTINGS = WM_APP + 4;
 
 struct UndoSnapshot {
     bool valid = false;
+    bool undone = false; // false: replacement is shown, true: original is shown
     std::wstring original;
     std::wstring replaced;
     HKL layoutBefore = nullptr;
     HKL layoutAfter = nullptr;
-    wchar_t trailingChar = 0;
+    wchar_t originalTrailing = 0;
+    wchar_t replacedTrailing = 0;
     HWND foreground = nullptr;
 };
 

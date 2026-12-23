@@ -16,6 +16,9 @@ bool fixDoubleCapital(const std::wstring& word, std::wstring& fixed);
 bool hasForbiddenTokenChars(const std::wstring& word);
 bool isUrlLikeToken(const std::wstring& word);
 bool isSafeForAutoSwitch(const std::wstring& word);
+// Manual conversion additionally accepts single letters (but not single
+// symbols/digits), while auto-switching never touches one-character tokens.
+bool isSafeForManualSwitch(const std::wstring& word);
 
 // Best-effort foreground context checks (Win32).
 bool isPasswordField(HWND foreground);

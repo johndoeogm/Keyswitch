@@ -16,9 +16,43 @@ void addKey(std::vector<INPUT>& inputs, WORD vk, bool keyup) {
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
     in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    in.ki.dwFlags = keyup ? KEYEVENTF_KEYUP : 0;
+    DWORD flags = keyup ? KEYEVENTF_KEYUP : 0;
+    switch (vk) {
+        case VK_RCONTROL: case VK_RMENU:
+        case VK_LWIN: case VK_RWIN:
+        case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+        case VK_PRIOR: case VK_NEXT:
+        case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+            flags |= KEYEVENTF_EXTENDEDKEY;
+            break;
+        default:
+            break;
+    }
+    in.ki.dwFlags = flags;
     in.ki.dwExtraInfo = static_cast<ULONG_PTR>(KEYSWITCH_INJECT_TAG);
     inputs.push_back(in);
+}
+
+void addHeldModifierReleases(std::vector<INPUT>& inputs) {
+    auto isDown = [](int vk) {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    };
+    if (isDown(VK_CONTROL)) {
+        addKey(inputs, VK_LCONTROL, true);
+        addKey(inputs, VK_RCONTROL, true);
+    }
+    if (isDown(VK_SHIFT)) {
+        addKey(inputs, VK_LSHIFT, true);
+        addKey(inputs, VK_RSHIFT, true);
+    }
+    if (isDown(VK_MENU)) {
+        addKey(inputs, VK_LMENU, true);
+        addKey(inputs, VK_RMENU, true);
+    }
+    if (isDown(VK_LWIN) || isDown(VK_RWIN)) {
+        addKey(inputs, VK_LWIN, true);
+        addKey(inputs, VK_RWIN, true);
+    }
 }
 
 void addUnicode(std::vector<INPUT>& inputs, wchar_t ch, bool keyup) {
@@ -41,9 +75,11 @@ bool flush(std::vector<INPUT>& inputs) {
 } // namespace
 
 bool sendReplacement(size_t backspaces, const std::wstring& text,
-                     wchar_t trailingChar, unsigned trailingVk) {
+                     wchar_t trailingChar, unsigned trailingVk,
+                     bool releaseModifiers) {
     std::vector<INPUT> inputs;
-    inputs.reserve(backspaces * 2 + text.size() * 2 + 4);
+    inputs.reserve(backspaces * 2 + text.size() * 2 + 24);
+    if (releaseModifiers) addHeldModifierReleases(inputs);
     for (size_t i = 0; i < backspaces; ++i) {
         addKey(inputs, VK_BACK, false);
         addKey(inputs, VK_BACK, true);
