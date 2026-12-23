@@ -1,4 +1,41 @@
+# Build directories
 build*/
+out*/
+cmake-build*/
+
+# CMake local files
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+CMakePresets.json.user
+compile_commands.json
+
+# IDE/editor
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*.swo
+*~
+
+# Visual Studio / MSVC
+.vs/
+*.vcxproj.user
+*.suo
 *.user
 *.pdb
+*.ilk
+*.obj
+
+# MinGW / GCC artifacts
+*.o
+*.a
+*.d
+
+# Local runtime/config
 Keyswitch.ini
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store
