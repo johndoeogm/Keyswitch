@@ -1,0 +1,3 @@
+#pragma once
+
+#define KS_VERSION_STRING L"@KS_VERSION@"

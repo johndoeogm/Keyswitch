@@ -24,7 +24,7 @@ cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-Outputs: `build\Keyswitch.exe` (~3.17 MB, GUI subsystem, static MinGW runtime), `build\keyswitch_tests.exe`, and `build\KeyswitchSetup.exe` (64-bit installer with embedded `Keyswitch.exe`, `requireAdministrator` manifest, custom uninstaller registered in `HKLM\...\Uninstall\Keyswitch`).
+Outputs: `build\Keyswitch_1.000.exe` (~3.17 MB, GUI subsystem, static MinGW runtime), `build\keyswitch_tests.exe`, and `build\Keyswitch_Setup_1.000.exe` (64-bit installer with embedded app, `requireAdministrator` manifest, custom uninstaller registered in `HKLM\...\Uninstall\Keyswitch`). Version comes from `KS_VERSION` in `CMakeLists.txt` (format `X.XXX`, current `1.000`); suffix `_<version>` is applied to output names (setup uses `Keyswitch_Setup_<version>`), and the app version is shown in the settings window left of OK. Bump rules are documented in `README.md` (`Версионирование`).
 
 Alternative (MinGW Makefiles):
 ```powershell

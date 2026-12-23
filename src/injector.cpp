@@ -113,12 +113,15 @@ bool sendKey(unsigned vk) {
     return SendInput(total, inputs.data(), sizeof(INPUT)) == total;
 }
 
-bool sendCtrlKey(unsigned vk) {
+bool sendCtrlKey(unsigned vk, bool releaseModifiers) {
     std::vector<INPUT> inputs;
+    std::vector<WORD> held;
+    if (releaseModifiers) addHeldModifierReleases(inputs, held);
     addKey(inputs, VK_CONTROL, false);
     addKey(inputs, static_cast<WORD>(vk), false);
     addKey(inputs, static_cast<WORD>(vk), true);
     addKey(inputs, VK_CONTROL, true);
+    if (!held.empty()) addHeldModifierRestores(inputs, held);
     UINT total = static_cast<UINT>(inputs.size());
     return SendInput(total, inputs.data(), sizeof(INPUT)) == total;
 }

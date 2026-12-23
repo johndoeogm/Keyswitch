@@ -341,6 +341,12 @@ void App::handleManualConvert() {
         trailing = buffer_.lastSeparator();
     }
     if (!word.empty()) {
+        // The word is still being typed (no boundary), but the user may have
+        // selected it (for example, a selection method that did not reset the
+        // buffer). If the selection matches the current token, convert it as a
+        // selection first; otherwise a backspace-based replacement would eat
+        // characters before the selection.
+        if (handleManualConvertSelection(fg)) return;
         if (!rules::isSafeForManualSwitch(word)) return;
         bool cyr = converter::hasCyrillic(word);
         bool lat = converter::hasLatin(word);
@@ -377,20 +383,22 @@ void App::handleManualConvert() {
     handleManualConvertSelection(fg);
 }
 
-void App::handleManualConvertSelection(HWND fg) {
+bool App::handleManualConvertSelection(HWND fg) {
     (void)fg;
     SavedClipboard saved;
-    if (!clipboard_safe::saveClipboard(saved)) return;
+    if (!clipboard_safe::saveClipboard(saved)) return false;
 
     DWORD seqBefore = GetClipboardSequenceNumber();
-    bool sentC = injector::sendCtrlKey('C');
+    bool sentC = injector::sendCtrlKey('C', true);
     if (!sentC) {
         clipboard_safe::restoreClipboard(saved);
-        return;
+        return false;
     }
 
     bool changed = false;
-    for (int i = 0; i < 30; ++i) {
+    // Give slower applications more time to place the selection on the
+    // clipboard (up to ~800 ms).
+    for (int i = 0; i < 80; ++i) {
         Sleep(10);
         if (GetClipboardSequenceNumber() != seqBefore) {
             changed = true;
@@ -399,29 +407,60 @@ void App::handleManualConvertSelection(HWND fg) {
     }
     if (!changed) {
         clipboard_safe::restoreClipboard(saved);
-        return;
+        return false;
     }
 
+    bool converted = false;
     std::wstring text;
     if (clipboard_safe::readClipboardText(text) && !text.empty()) {
+        // For an explicit selection the user asks for a forced layout change:
+        // convert any selected text regardless of dictionary/safety rules and
+        // regardless of mixed scripts or digits/punctuation.
         bool cyr = converter::hasCyrillic(text);
         bool lat = converter::hasLatin(text);
-        if (!(cyr && lat) &&
-            (cyr != lat || hasConvertibleLayoutSymbol(text))) {
-            Lang from = cyr ? Lang::Ru : Lang::En;
-            Lang to = converter::opposite(from);
-            std::wstring conv = converter::convert(text, from, to);
-            if (conv != text && clipboard_safe::setClipboardText(conv)) {
-                injector::sendCtrlKey('V');
-                Sleep(250);
-                layout_switcher::switchToLang(to);
-                undo_.valid = false;
-                if (settings_.sound) sound::play();
+        Lang from = Lang::En;
+        Lang to = Lang::Ru;
+        std::wstring conv;
+        if (cyr && !lat) {
+            from = Lang::Ru;
+            to = Lang::En;
+            conv = converter::convert(text, from, to);
+        } else if (lat && !cyr) {
+            from = Lang::En;
+            to = Lang::Ru;
+            conv = converter::convert(text, from, to);
+        } else if (cyr && lat) {
+            // Mixed text: flip every letter to the opposite layout.
+            HKL cur = layout_switcher::currentForegroundHKL();
+            from = layout_switcher::langOf(cur);
+            to = converter::opposite(from);
+            conv.reserve(text.size());
+            for (wchar_t c : text) {
+                if (c >= 0x0400 && c <= 0x04FF)
+                    conv.push_back(converter::mapChar(c, Lang::Ru, Lang::En));
+                else if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'))
+                    conv.push_back(converter::mapChar(c, Lang::En, Lang::Ru));
+                else
+                    conv.push_back(converter::mapChar(c, from, to));
             }
+        } else {
+            HKL cur = layout_switcher::currentForegroundHKL();
+            from = layout_switcher::langOf(cur);
+            to = converter::opposite(from);
+            conv = converter::convert(text, from, to);
+        }
+        if (conv != text && clipboard_safe::setClipboardText(conv)) {
+            injector::sendCtrlKey('V', true);
+            Sleep(350);
+            layout_switcher::switchToLang(to);
+            undo_.valid = false;
+            if (settings_.sound) sound::play();
+            converted = true;
         }
     }
     Sleep(10);
     clipboard_safe::restoreClipboard(saved);
+    return converted;
 }
 
 void App::handleUndo() {

@@ -21,7 +21,8 @@ bool sendReplacement(size_t backspaces, const std::wstring& text,
 // Sends a single key press/release (e.g. Enter/Tab).
 bool sendKey(unsigned vk);
 
-// Sends Ctrl+<vk> (used for clipboard copy/paste).
-bool sendCtrlKey(unsigned vk);
+// Sends Ctrl+<vk> (used for clipboard copy/paste). If releaseModifiers is
+// true, held modifiers are released for the combo and restored afterwards.
+bool sendCtrlKey(unsigned vk, bool releaseModifiers = false);
 
 } // namespace injector

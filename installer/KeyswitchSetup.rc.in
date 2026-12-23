@@ -3,11 +3,11 @@
 
 @SETUP_MANIFEST_ID@ 24 "@CMAKE_CURRENT_SOURCE_DIR@/installer/KeyswitchSetup.manifest"
 101 ICON "@CMAKE_CURRENT_SOURCE_DIR@/res/icon.ico"
-301 RCDATA "@CMAKE_CURRENT_BINARY_DIR@/Keyswitch.exe"
+301 RCDATA "@KS_APP_EXE_PATH@"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION @KS_VERSION_MAJOR_NUM@,@KS_VERSION_BUILD_NUM@,0,0
+PRODUCTVERSION @KS_VERSION_MAJOR_NUM@,@KS_VERSION_BUILD_NUM@,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -20,11 +20,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Keyswitch"
             VALUE "FileDescription", "Keyswitch Setup"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", "@KS_VERSION@"
             VALUE "InternalName", "KeyswitchSetup"
-            VALUE "OriginalFilename", "KeyswitchSetup.exe"
+            VALUE "OriginalFilename", "Keyswitch_Setup@KS_VERSION_FILE_SUFFIX@.exe"
             VALUE "ProductName", "Keyswitch"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", "@KS_VERSION@"
         END
     END
     BLOCK "VarFileInfo"

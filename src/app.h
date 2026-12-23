@@ -51,7 +51,7 @@ private:
 
     void handleTrayCommand(int cmd);
     void handleManualConvert();
-    void handleManualConvertSelection(HWND fg);
+    bool handleManualConvertSelection(HWND fg);
     void handleUndo();
     void showSettings();
     void applySettings(const Settings& next);

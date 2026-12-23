@@ -7,6 +7,8 @@
 
 #include <string>
 
+#include "version.h"
+
 namespace {
 
 enum ControlId {
@@ -294,6 +296,8 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     SendMessageW(g_dlg.chkAutostart, BM_SETCHECK, g_dlg.working.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
     updateHotkeyButtons();
 
+    createChild(hwnd, L"STATIC", L"Версия " KS_VERSION_STRING,
+                SS_LEFT | SS_CENTERIMAGE, 18, 250, 108, 30, -1);
     HWND btnOk = createChild(hwnd, L"BUTTON", L"ОК", BS_DEFPUSHBUTTON | WS_TABSTOP,
                              130, 250, 90, 30, IDC_BTN_OK);
     HWND btnCancel = createChild(hwnd, L"BUTTON", L"Отмена", BS_PUSHBUTTON | WS_TABSTOP,
