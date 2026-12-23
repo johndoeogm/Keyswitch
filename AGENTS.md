@@ -24,7 +24,7 @@ cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-Outputs: `build\Keyswitch.exe` (~3.17 MB, GUI subsystem, static MinGW runtime) and `build\keyswitch_tests.exe`.
+Outputs: `build\Keyswitch.exe` (~3.17 MB, GUI subsystem, static MinGW runtime), `build\keyswitch_tests.exe`, and `build\KeyswitchSetup.exe` (64-bit installer with embedded `Keyswitch.exe`, `requireAdministrator` manifest, custom uninstaller registered in `HKLM\...\Uninstall\Keyswitch`).
 
 Alternative (MinGW Makefiles):
 ```powershell
@@ -48,6 +48,7 @@ Last result: `16 tests, 0 failure(s)`.
 - `src/input_buffer.*`, `src/converter.*`, `src/layout_detector.*`, `src/rules.*` (+ `src/unicode_case.h`), `src/injector.*`, `src/layout_switcher.*` — core logic (RAM only).
 - `src/hotkeys.*`, `src/settings.*`, `src/settings_ui.*`, `src/tray_ui.*`, `src/sound.*`, `src/autostart.*`, `src/clipboard_safe.*` — UI/settings/registry/sound/clipboard.
 - `src/unicode_case.h` — locale-independent ASCII/Cyrillic case helpers (use `uc::*`, do not use `towlower`/`iswupper` directly for logic).
+- `installer/keyswitch_setup.cpp` (+ `KeyswitchSetup.rc.in`, `KeyswitchSetup.manifest`, `no-default-manifest.specs`) — Win32 installer/uninstaller (`KeyswitchSetup.exe`); embeds `Keyswitch.exe` as RCDATA resource 301, installs to Program Files by default, creates Start Menu/desktop shortcuts, autostart, and the Control Panel uninstall registration. `no-default-manifest.specs` suppresses MinGW's default `asInvoker` manifest so only `requireAdministrator` is embedded.
 - `Keyswitch.rc` — icon `IDI_APP` (`res/icon.ico`), sound `IDR_SOUND_WAV` (`res/sound.wav`, RCDATA).
 - `tests/test_*.cpp` — unit tests using `tests/test_util.h` (registered in `CMakeLists.txt`, run via `add_test`).
 

@@ -15,7 +15,6 @@ enum ControlId {
     IDC_CHK_AUTOSTART = 1003,
     IDC_BTN_CONVERT = 1004,
     IDC_BTN_UNDO = 1005,
-    IDC_BTN_APPLY = 1006,
     IDC_BTN_OK = 1007,
     IDC_BTN_CANCEL = 1008,
     IDC_STATIC_HINT = 1009,
@@ -28,7 +27,8 @@ struct DialogState {
     HWND chkAutostart = nullptr;
     HWND btnConvert = nullptr;
     HWND btnUndo = nullptr;
-    HWND hint = nullptr;
+    HWND hintConvert = nullptr;
+    HWND hintUndo = nullptr;
     Settings working;
     std::function<void(const Settings&)> onApply;
     bool applied = false;
@@ -62,10 +62,27 @@ void updateHotkeyButtons() {
         SetWindowTextW(g_dlg.btnUndo, L"Нажмите клавишу…");
     else
         SetWindowTextW(g_dlg.btnUndo, hotkeyToString(g_dlg.working.hotkeyUndo).c_str());
-    if (g_dlg.hint)
-        SetWindowTextW(g_dlg.hint,
-                       g_dlg.captureTarget ? L"Нажмите желаемую комбинацию (Esc — отмена)"
-                                           : L"");
+    if (g_dlg.hintConvert) {
+        SetWindowTextW(g_dlg.hintConvert,
+                       g_dlg.captureTarget == 1
+                           ? L"Нажмите сочетание клавиш\r\n(Esc — отмена)"
+                           : L"");
+        InvalidateRect(g_dlg.hintConvert, nullptr, TRUE);
+        UpdateWindow(g_dlg.hintConvert);
+    }
+    if (g_dlg.hintUndo) {
+        SetWindowTextW(g_dlg.hintUndo,
+                       g_dlg.captureTarget == 2
+                           ? L"Нажмите сочетание клавиш\r\n(Esc — отмена)"
+                           : L"");
+        InvalidateRect(g_dlg.hintUndo, nullptr, TRUE);
+        UpdateWindow(g_dlg.hintUndo);
+    }
+    // Repaint the whole dialog so no stale text remains when a hint disappears.
+    if (g_dlg.hwnd) {
+        RedrawWindow(g_dlg.hwnd, nullptr, nullptr,
+                     RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
 }
 
 void readControls() {
@@ -144,10 +161,6 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 SetFocus(hwnd);
                 return 0;
             }
-            if (id == IDC_BTN_APPLY && code == BN_CLICKED) {
-                applyNow();
-                return 0;
-            }
             if (id == IDC_BTN_OK && code == BN_CLICKED) {
                 applyNow();
                 g_dlg.captureTarget = 0;
@@ -223,7 +236,7 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     g_dlg.onApply = onApply;
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    RECT rc{0, 0, 420, 300};
+    RECT rc{0, 0, 340, 300};
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
@@ -252,18 +265,18 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     g_dlg.hwnd = hwnd;
 
     createChild(hwnd, L"BUTTON", L"Включить автопереключение",
-                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 18, 360, 24, IDC_CHK_ENABLED);
+                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 18, 300, 24, IDC_CHK_ENABLED);
     createChild(hwnd, L"BUTTON", L"Звук при переключении",
-                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 46, 360, 24, IDC_CHK_SOUND);
+                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 46, 300, 24, IDC_CHK_SOUND);
     createChild(hwnd, L"BUTTON", L"Запускать с Windows",
-                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 74, 360, 24, IDC_CHK_AUTOSTART);
+                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 74, 300, 24, IDC_CHK_AUTOSTART);
     createChild(hwnd, L"STATIC", L"Ручная конвертация последнего слова / выделения:",
-                SS_LEFT, 20, 116, 360, 20, -1);
-    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 140, 200, 30,
+                SS_LEFT, 20, 116, 300, 20, -1);
+    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 140, 150, 30,
                 IDC_BTN_CONVERT);
     createChild(hwnd, L"STATIC", L"Отменить последнее исправление:", SS_LEFT, 20,
-                182, 360, 20, -1);
-    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 206, 200, 30,
+                182, 300, 20, -1);
+    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 206, 150, 30,
                 IDC_BTN_UNDO);
 
     g_dlg.chkEnabled = GetDlgItem(hwnd, IDC_CHK_ENABLED);
@@ -271,20 +284,21 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     g_dlg.chkAutostart = GetDlgItem(hwnd, IDC_CHK_AUTOSTART);
     g_dlg.btnConvert = GetDlgItem(hwnd, IDC_BTN_CONVERT);
     g_dlg.btnUndo = GetDlgItem(hwnd, IDC_BTN_UNDO);
-    g_dlg.hint = createChild(hwnd, L"STATIC", L"", SS_LEFT, 232, 145, 170, 40, IDC_STATIC_HINT);
+    g_dlg.hintConvert = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 140, 148, 34,
+                                    IDC_STATIC_HINT);
+    g_dlg.hintUndo = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 206, 148, 34,
+                                 IDC_STATIC_HINT + 1);
 
     SendMessageW(g_dlg.chkEnabled, BM_SETCHECK, g_dlg.working.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_dlg.chkSound, BM_SETCHECK, g_dlg.working.sound ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_dlg.chkAutostart, BM_SETCHECK, g_dlg.working.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
     updateHotkeyButtons();
 
-    HWND btnApply = createChild(hwnd, L"BUTTON", L"Применить", BS_PUSHBUTTON | WS_TABSTOP,
-                                20, 250, 110, 30, IDC_BTN_APPLY);
     HWND btnOk = createChild(hwnd, L"BUTTON", L"ОК", BS_DEFPUSHBUTTON | WS_TABSTOP,
-                             140, 250, 90, 30, IDC_BTN_OK);
+                             130, 250, 90, 30, IDC_BTN_OK);
     HWND btnCancel = createChild(hwnd, L"BUTTON", L"Отмена", BS_PUSHBUTTON | WS_TABSTOP,
-                                 238, 250, 90, 30, IDC_BTN_CANCEL);
-    (void)btnApply; (void)btnOk; (void)btnCancel;
+                                 230, 250, 90, 30, IDC_BTN_CANCEL);
+    (void)btnOk; (void)btnCancel;
 
     EnableWindow(owner, FALSE);
     ShowWindow(hwnd, SW_SHOW);

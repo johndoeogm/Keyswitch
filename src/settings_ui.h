@@ -6,8 +6,8 @@
 struct HWND__;
 typedef HWND__* HWND;
 
-// Shows the modal settings window. `onApply` is called on "Применить" and
-// "ОК" with the edited settings. Returns true if onApply was called at least once.
+// Shows the modal settings window. `onApply` is called on "ОК" with the
+// edited settings. Returns true if onApply was called.
 bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
                         const std::function<void(const Settings&)>& onApply);
 

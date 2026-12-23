@@ -56,3 +56,29 @@ if(MINGW)
     target_link_options(keyswitch_tests PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 add_test(NAME keyswitch_tests COMMAND keyswitch_tests)
+
+if(WIN32)
+    set(SETUP_MANIFEST_ID 1)
+    configure_file(installer/KeyswitchSetup.rc.in
+                   ${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc @ONLY)
+    # Rebuild the installer resource when the embedded payload changes.
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc
+        PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/Keyswitch.exe)
+    add_executable(KeyswitchSetup WIN32
+        installer/keyswitch_setup.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc
+    )
+    add_dependencies(KeyswitchSetup Keyswitch)
+    target_include_directories(KeyswitchSetup PRIVATE installer)
+    target_compile_definitions(KeyswitchSetup PRIVATE
+        UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_libraries(KeyswitchSetup PRIVATE
+        user32 kernel32 shell32 advapi32 ole32 uuid comctl32 gdi32)
+    if(MINGW)
+        # MinGW-w64 links its own default-manifest.o; suppress it so that the
+        # installer's requireAdministrator manifest is the only one embedded.
+        target_link_options(KeyswitchSetup PRIVATE
+            -municode -static -static-libgcc -static-libstdc++
+            -specs=${CMAKE_CURRENT_SOURCE_DIR}/installer/no-default-manifest.specs)
+    endif()
+endif()
