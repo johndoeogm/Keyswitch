@@ -33,26 +33,27 @@ void addKey(std::vector<INPUT>& inputs, WORD vk, bool keyup) {
     inputs.push_back(in);
 }
 
-void addHeldModifierReleases(std::vector<INPUT>& inputs) {
+void addHeldModifierReleases(std::vector<INPUT>& inputs, std::vector<WORD>& held) {
     auto isDown = [](int vk) {
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
     };
-    if (isDown(VK_CONTROL)) {
-        addKey(inputs, VK_LCONTROL, true);
-        addKey(inputs, VK_RCONTROL, true);
+    static const WORD kModifiers[] = {
+        VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT,
+        VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+    };
+    for (WORD vk : kModifiers) {
+        if (isDown(vk)) {
+            held.push_back(vk);
+            addKey(inputs, vk, true);
+        }
     }
-    if (isDown(VK_SHIFT)) {
-        addKey(inputs, VK_LSHIFT, true);
-        addKey(inputs, VK_RSHIFT, true);
-    }
-    if (isDown(VK_MENU)) {
-        addKey(inputs, VK_LMENU, true);
-        addKey(inputs, VK_RMENU, true);
-    }
-    if (isDown(VK_LWIN) || isDown(VK_RWIN)) {
-        addKey(inputs, VK_LWIN, true);
-        addKey(inputs, VK_RWIN, true);
-    }
+}
+
+void addHeldModifierRestores(std::vector<INPUT>& inputs, const std::vector<WORD>& held) {
+    // Re-press the modifiers that were physically held so the user can keep
+    // holding Ctrl (for example) and press the undo/redo hotkey again without
+    // releasing it first. The physical key-up will still reach the system.
+    for (WORD vk : held) addKey(inputs, vk, false);
 }
 
 void addUnicode(std::vector<INPUT>& inputs, wchar_t ch, bool keyup) {
@@ -78,8 +79,9 @@ bool sendReplacement(size_t backspaces, const std::wstring& text,
                      wchar_t trailingChar, unsigned trailingVk,
                      bool releaseModifiers) {
     std::vector<INPUT> inputs;
-    inputs.reserve(backspaces * 2 + text.size() * 2 + 24);
-    if (releaseModifiers) addHeldModifierReleases(inputs);
+    inputs.reserve(backspaces * 2 + text.size() * 2 + 40);
+    std::vector<WORD> held;
+    if (releaseModifiers) addHeldModifierReleases(inputs, held);
     for (size_t i = 0; i < backspaces; ++i) {
         addKey(inputs, VK_BACK, false);
         addKey(inputs, VK_BACK, true);
@@ -96,6 +98,7 @@ bool sendReplacement(size_t backspaces, const std::wstring& text,
         addKey(inputs, static_cast<WORD>(trailingVk), false);
         addKey(inputs, static_cast<WORD>(trailingVk), true);
     }
+    if (!held.empty()) addHeldModifierRestores(inputs, held);
     if (inputs.empty()) return true;
     UINT total = static_cast<UINT>(inputs.size());
     UINT sent = SendInput(total, inputs.data(), sizeof(INPUT));
