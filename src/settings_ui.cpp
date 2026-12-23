@@ -20,6 +20,7 @@ enum ControlId {
     IDC_BTN_OK = 1007,
     IDC_BTN_CANCEL = 1008,
     IDC_STATIC_HINT = 1009,
+    IDC_STATIC_VERSION = 1011,
 };
 
 struct DialogState {
@@ -195,6 +196,16 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_SYSCHAR:
             if (g_dlg.captureTarget) return 0;
             break;
+        case WM_CTLCOLORSTATIC: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            HWND ctl = reinterpret_cast<HWND>(lParam);
+            if (ctl && GetDlgCtrlID(ctl) == IDC_STATIC_VERSION) {
+                SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
+                SetBkMode(hdc, TRANSPARENT);
+                return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
+            }
+            break;
+        }
         case WM_QUERYENDSESSION:
             return TRUE;
         case WM_ENDSESSION:
@@ -297,7 +308,7 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     updateHotkeyButtons();
 
     createChild(hwnd, L"STATIC", L"Версия " KS_VERSION_STRING,
-                SS_LEFT | SS_CENTERIMAGE, 18, 250, 108, 30, -1);
+                SS_LEFT | SS_CENTERIMAGE, 18, 250, 108, 30, IDC_STATIC_VERSION);
     HWND btnOk = createChild(hwnd, L"BUTTON", L"ОК", BS_DEFPUSHBUTTON | WS_TABSTOP,
                              130, 250, 90, 30, IDC_BTN_OK);
     HWND btnCancel = createChild(hwnd, L"BUTTON", L"Отмена", BS_PUSHBUTTON | WS_TABSTOP,
