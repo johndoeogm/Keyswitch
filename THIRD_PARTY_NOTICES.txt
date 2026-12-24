@@ -1,0 +1,45 @@
+Keyswitch — third-party notices
+===================================
+
+1. LibreOffice dictionaries — Russian (ru_RU) morphological dictionary
+   Files: ru_RU.dic, ru_RU.aff
+   Source: https://github.com/LibreOffice/dictionaries/tree/79195b017e6d70151337856c59e7d13d311d6630/ru_RU
+   Copyright (c) 1997-2008, Alexander I. Lebedev. BSD-like license; full text in
+   res/licenses/LibreOffice-ru_RU-BSD.txt.
+   Changes: generated word forms were filtered and merged with a frequency list into
+   res/ru_words.txt (embedded in Keyswitch.exe as RCDATA IDR_DICT_RU).
+
+2. FrequencyWords — Russian frequency list
+   File: content/2018/ru/ru_full.txt
+   Source: https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6
+   Author: Hermit Dave. Data license: CC BY-SA 4.0; full text in
+   res/licenses/FrequencyWords-CC-BY-SA-4.0.txt.
+   Repository code license: MIT:
+
+MIT License
+
+Copyright (c) 2016 Hermit Dave
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+   Changes: used as a minimum-frequency filter (>=120) for the morphological word forms.
+   res/ru_words.txt is a derivative word list distributed under CC BY-SA 4.0.
+   The generated list is embedded in Keyswitch.exe; the notices and license texts are
+   shipped in the repository and installed next to Keyswitch.exe as THIRD_PARTY_NOTICES.txt
+   and licenses/*.

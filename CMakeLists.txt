@@ -60,6 +60,7 @@ add_executable(keyswitch_tests
     tests/test_converter.cpp
     tests/test_detector.cpp
     tests/test_rules.cpp
+    tests/test_typo.cpp
     src/converter.cpp
     src/layout_detector.cpp
     src/rules.cpp
@@ -68,7 +69,8 @@ add_executable(keyswitch_tests
     src/input_buffer.cpp
 )
 target_include_directories(keyswitch_tests PRIVATE src)
-target_compile_definitions(keyswitch_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(keyswitch_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    KS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(keyswitch_tests PRIVATE user32 gdi32)
 if(MINGW)
     target_link_options(keyswitch_tests PRIVATE -static -static-libgcc -static-libstdc++)
