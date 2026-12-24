@@ -4,6 +4,7 @@
 #include <shobjidl.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <winver.h>
 
 #include <cstdlib>
 #include <cwchar>
@@ -66,6 +67,9 @@ struct UiState {
     int dpi = 96;
     int page = 0; // 0 = options, 1 = installing, 2 = finished
     std::wstring installDir;
+    bool updating = false;
+    std::wstring installedVersion;
+    std::wstring targetVersion;
 };
 
 UiState g_ui;
@@ -459,6 +463,9 @@ void removeRunAutostartIfOurs(const std::wstring& dir) {
     RegCloseKey(key);
 }
 
+std::wstring fileVersionString(const std::wstring& path);
+std::wstring selfVersionString();
+
 bool writeUninstallRegistry(const std::wstring& dir, DWORD estimatedKB) {
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kUninstallKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
@@ -481,7 +488,8 @@ bool writeUninstallRegistry(const std::wstring& dir, DWORD estimatedKB) {
     swprintf(dateBuf, 16, L"%04u%02u%02u", now.wYear, now.wMonth, now.wDay);
 
     setStr(L"DisplayName", L"Keyswitch");
-    setStr(L"DisplayVersion", L"1.0.0");
+    std::wstring version = selfVersionString();
+    setStr(L"DisplayVersion", version.empty() ? L"1.0.0" : version);
     setStr(L"Publisher", L"Keyswitch");
     setStr(L"Comment", L"Офлайн-переключатель раскладки ru/en");
     setStr(L"InstallDate", dateBuf);
@@ -588,6 +596,58 @@ std::wstring detectInstalledDir() {
     if (dir.empty()) return L"";
     if (!fileExists(joinPath(dir, kAppExeName))) return L"";
     return dir;
+}
+
+std::wstring formatXxxVersion(DWORD hi, DWORD lo) {
+    const DWORD major = HIWORD(hi);
+    const DWORD minor = LOWORD(hi);
+    if (major == 0 && minor == 0 && lo == 0) return L"";
+    wchar_t buf[32] = {};
+    swprintf(buf, 32, L"%u.%03u", major, minor);
+    return buf;
+}
+
+std::wstring fileVersionString(const std::wstring& path) {
+    if (path.empty()) return L"";
+    DWORD dummy = 0;
+    DWORD size = GetFileVersionInfoSizeW(path.c_str(), &dummy);
+    if (size == 0) return L"";
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return L"";
+    VS_FIXEDFILEINFO* fi = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&fi), &len) || !fi ||
+        len < sizeof(VS_FIXEDFILEINFO) || fi->dwSignature != 0xFEEF04BD)
+        return L"";
+    return formatXxxVersion(fi->dwFileVersionMS, fi->dwFileVersionLS);
+}
+
+std::wstring selfVersionString() {
+    return fileVersionString(selfPath());
+}
+
+std::wstring registryDisplayVersion() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninstallKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return L"";
+    wchar_t buf[128] = {};
+    DWORD size = sizeof(buf);
+    DWORD type = 0;
+    LONG r = RegQueryValueExW(key, L"DisplayVersion", nullptr, &type,
+                              reinterpret_cast<BYTE*>(buf), &size);
+    RegCloseKey(key);
+    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return L"";
+    return std::wstring(buf);
+}
+
+std::wstring installedVersionString(const std::wstring& dir) {
+    // The installed uninstaller is a copy of the setup exe and carries its
+    // version resource, so it reliably identifies the installed release.
+    std::wstring v = fileVersionString(joinPath(dir, kUninstallExeName));
+    if (!v.empty()) return v;
+    v = fileVersionString(joinPath(dir, kAppExeName));
+    if (!v.empty()) return v;
+    return registryDisplayVersion();
 }
 
 void reportProgress(int percent, const wchar_t* text) {
@@ -876,9 +936,16 @@ void setPage(int page) {
     EnableWindow(g_ui.chkDesktop, options);
     EnableWindow(g_ui.chkAutostart, options);
 
-    SetWindowTextW(g_ui.header, page == 0 ? L"Установка Keyswitch"
-                         : page == 1 ? L"Установка Keyswitch..." : L"Keyswitch установлен");
-    SetWindowTextW(g_ui.btnPrimary, finished ? L"Готово" : L"Установить");
+    const wchar_t* header = g_ui.updating
+        ? (page == 0 ? L"Обновление Keyswitch"
+           : page == 1 ? L"Обновление Keyswitch..."
+                       : L"Keyswitch обновлён")
+        : (page == 0 ? L"Установка Keyswitch"
+           : page == 1 ? L"Установка Keyswitch..."
+                       : L"Keyswitch установлен");
+    SetWindowTextW(g_ui.header, header);
+    SetWindowTextW(g_ui.btnPrimary,
+                   finished ? L"Готово" : (g_ui.updating ? L"Обновить" : L"Установить"));
     EnableWindow(g_ui.btnPrimary, !installing);
     if (g_ui.btnPrimary) {
         SendMessageW(g_ui.btnPrimary, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
@@ -961,12 +1028,18 @@ void startInstall() {
     if (!installKeyswitch(dir, desktop, autostart, err)) {
         g_ui.page = 0;
         setPage(0);
-        MessageBoxW(g_ui.hwnd, (L"Не удалось установить Keyswitch:\n\n" + err).c_str(),
+        MessageBoxW(g_ui.hwnd,
+                    ((g_ui.updating ? L"Не удалось обновить Keyswitch:\n\n"
+                                    : L"Не удалось установить Keyswitch:\n\n") + err).c_str(),
                     L"Keyswitch", MB_OK | MB_ICONERROR);
         return;
     }
 
-    std::wstring done = L"Keyswitch успешно установлен.\n\nПапка установки:\n" + dir;
+    std::wstring done = g_ui.updating
+        ? (L"Keyswitch успешно обновлён" +
+           (g_ui.targetVersion.empty() ? L"." : L" до версии " + g_ui.targetVersion + L".") +
+           L"\n\nПапка установки:\n" + dir)
+        : (L"Keyswitch успешно установлен.\n\nПапка установки:\n" + dir);
     SetWindowTextW(g_ui.status, done.c_str());
     g_ui.page = 2;
     setPage(2);
@@ -1048,6 +1121,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                                        280, 258, 102, 29, IDC_BTN_CANCEL);
 
         std::wstring installedDir = detectInstalledDir();
+        g_ui.targetVersion = selfVersionString();
+        g_ui.updating = !installedDir.empty();
+        if (g_ui.updating) {
+            g_ui.installedVersion = installedVersionString(installedDir);
+            std::wstring desc = L"Установлена версия " +
+                (g_ui.installedVersion.empty() ? L"неизвестна" : g_ui.installedVersion) +
+                L". Программа будет обновлена до версии " +
+                (g_ui.targetVersion.empty() ? L"из установщика" : g_ui.targetVersion) + L".";
+            SetWindowTextW(g_ui.desc, desc.c_str());
+            SetWindowTextW(hwnd, L"Обновление Keyswitch");
+        }
         SetWindowTextW(g_ui.editDir,
                        (installedDir.empty() ? defaultInstallDir() : installedDir).c_str());
         InstallState existingState{};

@@ -8,6 +8,7 @@ list(GET _ks_version_parts 1 _ks_ver_build)
 math(EXPR KS_VERSION_MAJOR_NUM "${_ks_ver_major}")
 math(EXPR KS_VERSION_BUILD_NUM "${_ks_ver_build}")
 set(KS_VERSION_FILE_SUFFIX "_${KS_VERSION}")
+set(KS_APP_EXE_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}_portable.exe")
 
 project(Keyswitch VERSION ${KS_VERSION_MAJOR_NUM}.${KS_VERSION_BUILD_NUM}.0 LANGUAGES CXX)
 
@@ -41,8 +42,11 @@ set(KS_APP_SOURCES
 )
 
 add_executable(Keyswitch WIN32 ${KS_APP_SOURCES} Keyswitch.rc)
+# Rebuild the application resource when the embedded icon/sound changes.
+set_source_files_properties(Keyswitch.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/sound.wav")
 set_target_properties(Keyswitch PROPERTIES
-    OUTPUT_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}")
+    OUTPUT_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}_portable")
 target_include_directories(Keyswitch PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(Keyswitch PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(Keyswitch PRIVATE user32 kernel32 shell32 advapi32 winmm gdi32)
@@ -73,7 +77,6 @@ add_test(NAME keyswitch_tests COMMAND keyswitch_tests)
 
 if(WIN32)
     set(SETUP_MANIFEST_ID 1)
-    set(KS_APP_EXE_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}.exe")
     set(KS_APP_EXE_PATH "${CMAKE_CURRENT_BINARY_DIR}/${KS_APP_EXE_NAME}")
     configure_file(installer/KeyswitchSetup.rc.in
                    ${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc @ONLY)
@@ -91,7 +94,7 @@ if(WIN32)
     target_compile_definitions(KeyswitchSetup PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
     target_link_libraries(KeyswitchSetup PRIVATE
-        user32 kernel32 shell32 advapi32 ole32 uuid comctl32 gdi32)
+        user32 kernel32 shell32 advapi32 ole32 uuid comctl32 gdi32 version)
     if(MINGW)
         # MinGW-w64 links its own default-manifest.o; suppress it so that the
         # installer's requireAdministrator manifest is the only one embedded.
