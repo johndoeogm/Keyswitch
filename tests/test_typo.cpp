@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "ru_dictionary.h"
+
 // Verifies the generated embedded-dictionary source file committed in res/.
 TEST(ru_words_file_format_and_control_words) {
     const std::string path = std::string(KS_SOURCE_DIR) + "/res/ru_words.txt";
@@ -66,4 +68,44 @@ TEST(ru_words_file_format_and_control_words) {
             CHECK(false);
         }
     }
+}
+
+TEST(ru_dictionary_load_and_lookup) {
+    ru_dictionary::reset();
+    CHECK(!ru_dictionary::isLoaded());
+    CHECK(!ru_dictionary::contains(L"слово"));
+
+    // BOM, CRLF, empty lines and uppercase lookup.
+    const std::string data =
+        "\xEF\xBB\xBF" "альфа\n"
+        "\n"
+        "бета\r\n"
+        "гамма\n";
+    CHECK(ru_dictionary::loadFromUtf8(data.data(), data.size()));
+    CHECK(ru_dictionary::isLoaded());
+    CHECK(ru_dictionary::contains(L"альфа"));
+    CHECK(ru_dictionary::contains(L"БЕТА"));
+    CHECK(ru_dictionary::contains(L"Гамма"));
+    CHECK(!ru_dictionary::contains(L"дельта"));
+    CHECK(!ru_dictionary::contains(L""));
+    CHECK(ru_dictionary::size() == 3);
+
+    // Invalid UTF-8 lines are skipped, valid lines on both sides survive.
+    const std::string bad = "слово\n\xFF\xFE\n\xD0\nещё\n";
+    CHECK(ru_dictionary::loadFromUtf8(bad.data(), bad.size()));
+    CHECK(ru_dictionary::isLoaded());
+    CHECK(ru_dictionary::contains(L"слово"));
+    CHECK(ru_dictionary::contains(L"ещё"));
+    CHECK(!ru_dictionary::contains(L"\xFF"));
+
+    // Empty input leaves the module unloaded and harmless.
+    CHECK(!ru_dictionary::loadFromUtf8("", 0));
+    CHECK(!ru_dictionary::isLoaded());
+    CHECK(!ru_dictionary::contains(L"слово"));
+
+    // init(nullptr) must not crash.
+    ru_dictionary::init(nullptr);
+    CHECK(!ru_dictionary::isLoaded());
+    CHECK(!ru_dictionary::contains(L"слово"));
+    ru_dictionary::reset();
 }

@@ -10,6 +10,7 @@
 #include "layout_switcher.h"
 #include "resource.h"
 #include "rules.h"
+#include "ru_dictionary.h"
 #include "settings.h"
 #include "settings_ui.h"
 #include "sound.h"
@@ -98,6 +99,7 @@ int App::run(HINSTANCE hInst) {
     if (!hwnd_) return 1;
 
     detector::warmUp();
+    ru_dictionary::init(hInst);
     hook_.setEnabled(settings_.enabled);
     if (!hook_.install(hwnd_, WM_APP_KEY_EVENT, &buffer_,
                        [this]() { undo_.valid = false; })) {

@@ -39,12 +39,13 @@ set(KS_APP_SOURCES
     src/sound.cpp
     src/autostart.cpp
     src/clipboard_safe.cpp
+    src/ru_dictionary.cpp
 )
 
 add_executable(Keyswitch WIN32 ${KS_APP_SOURCES} Keyswitch.rc)
 # Rebuild the application resource when the embedded icon/sound changes.
 set_source_files_properties(Keyswitch.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/sound.wav")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/sound.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/ru_words.txt")
 set_target_properties(Keyswitch PROPERTIES
     OUTPUT_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}_portable")
 target_include_directories(Keyswitch PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
@@ -62,6 +63,7 @@ add_executable(keyswitch_tests
     tests/test_rules.cpp
     tests/test_typo.cpp
     src/converter.cpp
+    src/ru_dictionary.cpp
     src/layout_detector.cpp
     src/rules.cpp
     src/settings.cpp
