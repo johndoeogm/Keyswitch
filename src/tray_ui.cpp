@@ -51,11 +51,13 @@ void remove(HWND hwnd) {
     g_added = false;
 }
 
-int showMenu(HWND hwnd, bool enabled, bool autostart) {
+int showMenu(HWND hwnd, bool enabled, bool fixTypos, bool autostart) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return 0;
     AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : MF_UNCHECKED),
-                IDM_TOGGLE_ENABLED, L"Включить автопереключение");
+                IDM_TOGGLE_ENABLED, L"Автоисправление раскладки");
+    AppendMenuW(menu, MF_STRING | (fixTypos ? MF_CHECKED : MF_UNCHECKED),
+                IDM_TOGGLE_FIX_TYPOS, L"Автоисправление опечаток");
     AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"Настройки…");
     AppendMenuW(menu, MF_STRING | (autostart ? MF_CHECKED : MF_UNCHECKED),
                 IDM_TOGGLE_AUTOSTART, L"Запускать с Windows");

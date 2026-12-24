@@ -60,6 +60,8 @@ void parseSettings(const std::string& content, Settings& out) {
             out.sound = (val == "1" || val == "true" || val == "TRUE");
         } else if (key == "autostart") {
             out.autostart = (val == "1" || val == "true" || val == "TRUE");
+        } else if (key == "fix_typos") {
+            out.fix_typos = (val == "1" || val == "true" || val == "TRUE");
         } else if (key == "hotkey_convert") {
             Hotkey hk;
             if (hotkeyFromString(asciiToWide(val), hk)) out.hotkeyConvert = hk;
@@ -76,6 +78,7 @@ std::string serializeSettings(const Settings& s) {
     oss << "enabled=" << (s.enabled ? 1 : 0) << "\r\n";
     oss << "sound=" << (s.sound ? 1 : 0) << "\r\n";
     oss << "autostart=" << (s.autostart ? 1 : 0) << "\r\n";
+    oss << "fix_typos=" << (s.fix_typos ? 1 : 0) << "\r\n";
     oss << "hotkey_convert=" << wideToAscii(hotkeyToString(s.hotkeyConvert)) << "\r\n";
     oss << "hotkey_undo=" << wideToAscii(hotkeyToString(s.hotkeyUndo)) << "\r\n";
     return oss.str();

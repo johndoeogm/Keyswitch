@@ -1,4 +1,4 @@
-#include "test_util.h"
+﻿#include "test_util.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -82,6 +82,7 @@ TEST(settings_roundtrip) {
     s.enabled = false;
     s.sound = false;
     s.autostart = true;
+    s.fix_typos = false;
     s.hotkeyConvert = defaultHotkeyConvert();
     s.hotkeyConvert.vk = VK_F8;
     s.hotkeyUndo = defaultHotkeyUndo();
@@ -95,6 +96,7 @@ TEST(settings_roundtrip) {
     CHECK(parsed.enabled == s.enabled);
     CHECK(parsed.sound == s.sound);
     CHECK(parsed.autostart == s.autostart);
+    CHECK(parsed.fix_typos == s.fix_typos);
     CHECK(parsed.hotkeyConvert == s.hotkeyConvert);
     CHECK(parsed.hotkeyUndo == s.hotkeyUndo);
 
@@ -103,8 +105,38 @@ TEST(settings_roundtrip) {
     CHECK(defaults.enabled);
     CHECK(defaults.sound);
     CHECK(!defaults.autostart);
+    CHECK(defaults.fix_typos);
     CHECK(defaults.hotkeyConvert == defaultHotkeyConvert());
     CHECK(defaults.hotkeyUndo == defaultHotkeyUndo());
+}
+
+TEST(settings_fix_typos_parsing_and_independence) {
+    const std::string serialized = serializeSettings(Settings{});
+    CHECK(serialized.find("fix_typos=1\r\n") != std::string::npos);
+
+    Settings s;
+    s.fix_typos = false;
+    const std::string off = serializeSettings(s);
+    CHECK(off.find("fix_typos=0\r\n") != std::string::npos);
+
+    // Legacy ini without the key keeps typo fixing enabled.
+    parseSettings("enabled=0\r\nsound=0\r\nautostart=0\r\n", s);
+    CHECK(s.fix_typos);
+    CHECK(!s.enabled);
+
+    // fix_typos is independent from enabled (and parses all truthy forms).
+    parseSettings("enabled=0\r\nfix_typos=1\r\n", s);
+    CHECK(!s.enabled);
+    CHECK(s.fix_typos);
+    parseSettings("enabled=1\r\nfix_typos=0\r\n", s);
+    CHECK(s.enabled);
+    CHECK(!s.fix_typos);
+    parseSettings("fix_typos=true\r\n", s);
+    CHECK(s.fix_typos);
+    parseSettings("fix_typos=TRUE\r\n", s);
+    CHECK(s.fix_typos);
+    parseSettings("fix_typos=false\r\n", s);
+    CHECK(!s.fix_typos);
 }
 
 TEST(settings_ignores_unknown_lines) {
@@ -162,3 +194,4 @@ TEST(input_buffer_last_word) {
     b.reset();
     CHECK(!b.hasLastWord());
 }
+

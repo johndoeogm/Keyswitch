@@ -160,7 +160,8 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case tray_ui::WM_APP_TRAY: {
             UINT ev = LOWORD(lParam);
             if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP) {
-                int cmd = tray_ui::showMenu(hwnd, settings_.enabled, isAutostartEnabled());
+                int cmd = tray_ui::showMenu(hwnd, settings_.enabled, settings_.fix_typos,
+                                            isAutostartEnabled());
                 if (cmd) handleTrayCommand(cmd);
             } else if (ev == WM_LBUTTONDBLCLK) {
                 showSettings();
@@ -555,6 +556,12 @@ void App::handleTrayCommand(int cmd) {
         case tray_ui::IDM_TOGGLE_ENABLED: {
             Settings next = settings_;
             next.enabled = !settings_.enabled;
+            applySettings(next);
+            break;
+        }
+        case tray_ui::IDM_TOGGLE_FIX_TYPOS: {
+            Settings next = settings_;
+            next.fix_typos = !settings_.fix_typos;
             applySettings(next);
             break;
         }
