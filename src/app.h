@@ -15,6 +15,8 @@
 constexpr UINT WM_APP_KEY_EVENT = WM_APP + 3;
 constexpr UINT WM_APP_SHOW_SETTINGS = WM_APP + 4;
 
+enum class ActionKind { None, DoubleCapital, Layout, Typo };
+
 struct UndoSnapshot {
     bool valid = false;
     bool undone = false; // false: replacement is shown, true: original is shown
@@ -29,17 +31,21 @@ struct UndoSnapshot {
 
 class App {
 public:
-    int run(HINSTANCE hInst);
-
-private:
     struct ActionPlan {
         bool act = false;
+        ActionKind kind = ActionKind::None;
         bool layoutSwitch = false;
+        bool insertsAtEnd = false;
         std::wstring replacement;
         HKL before = nullptr;
         HKL after = nullptr;
         Lang target = Lang::En;
     };
+
+    int run(HINSTANCE hInst);
+
+private:
+    friend struct AppTestAccess;
 
     static LRESULT CALLBACK wndProcStatic(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

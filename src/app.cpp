@@ -15,6 +15,7 @@
 #include "settings_ui.h"
 #include "sound.h"
 #include "tray_ui.h"
+#include "typo_corrector.h"
 
 namespace {
 constexpr int ID_HOTKEY_CONVERT = 1;
@@ -100,7 +101,7 @@ int App::run(HINSTANCE hInst) {
 
     detector::warmUp();
     ru_dictionary::init(hInst);
-    hook_.setEnabled(settings_.enabled);
+    hook_.setEnabled(settings_.enabled || settings_.fix_typos);
     if (!hook_.install(hwnd_, WM_APP_KEY_EVENT, &buffer_,
                        [this]() { undo_.valid = false; })) {
         // Without a hook auto-switching cannot work; the watchdog will retry,
@@ -238,38 +239,59 @@ App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
     plan.before = before;
     plan.after = before;
 
-    // E2 first: double capital at the start of a word.
-    std::wstring fixed;
-    if (rules::fixDoubleCapital(word, fixed)) {
-        Lang lang = converter::hasCyrillic(fixed) ? Lang::Ru : Lang::En;
-        if (detector::looksValid(fixed, lang)) {
-            plan.act = true;
-            plan.replacement = fixed;
-            plan.layoutSwitch = false;
-            plan.target = lang;
-            return plan;
+    if (settings_.enabled) {
+        // E2 first: double capital at the start of a word.
+        std::wstring fixed;
+        if (rules::fixDoubleCapital(word, fixed)) {
+            Lang lang = converter::hasCyrillic(fixed) ? Lang::Ru : Lang::En;
+            if (detector::looksValid(fixed, lang)) {
+                plan.act = true;
+                plan.kind = ActionKind::DoubleCapital;
+                plan.replacement = fixed;
+                plan.layoutSwitch = false;
+                plan.target = lang;
+                return plan;
+            }
+        }
+
+        // A1: layout detection.
+        detector::Decision d = detector::detect(word, layout_switcher::langOf(before));
+        if (d != detector::Decision::Keep) {
+            bool cyr = converter::hasCyrillic(word);
+            bool lat = converter::hasLatin(word);
+            if (!(cyr && lat) &&
+                (cyr || lat || hasConvertibleLayoutSymbol(word))) {
+                Lang src = cyr ? Lang::Ru : Lang::En;
+                Lang target = (d == detector::Decision::SwitchToRu) ? Lang::Ru : Lang::En;
+                if (src != target) {
+                    std::wstring repl = converter::convert(word, src, target);
+                    if (repl != word) {
+                        plan.act = true;
+                        plan.kind = ActionKind::Layout;
+                        plan.replacement = repl;
+                        plan.layoutSwitch = true;
+                        plan.target = target;
+                        plan.after = layout_switcher::findLayoutFor(target);
+                        return plan;
+                    }
+                }
+            }
         }
     }
 
-    // A1: layout detection.
-    detector::Decision d = detector::detect(word, layout_switcher::langOf(before));
-    if (d == detector::Decision::Keep) return plan;
-
-    bool cyr = converter::hasCyrillic(word);
-    bool lat = converter::hasLatin(word);
-    if (cyr && lat) return plan; // mixed script
-    if (!cyr && !lat && !hasConvertibleLayoutSymbol(word)) return plan;
-    Lang src = cyr ? Lang::Ru : Lang::En;
-    Lang target = (d == detector::Decision::SwitchToRu) ? Lang::Ru : Lang::En;
-    if (src == target) return plan;
-    std::wstring repl = converter::convert(word, src, target);
-    if (repl == word) return plan;
-
-    plan.act = true;
-    plan.replacement = repl;
-    plan.layoutSwitch = true;
-    plan.target = target;
-    plan.after = layout_switcher::findLayoutFor(target);
+    // Russian typo correction, independent from layout auto-switching.
+    if (settings_.fix_typos && typo::isRussianWordToken(word)) {
+        typo::Correction c = typo::correctWord(word);
+        if (c.changed) {
+            plan.act = true;
+            plan.kind = ActionKind::Typo;
+            plan.replacement = c.replacement;
+            plan.layoutSwitch = false;
+            plan.insertsAtEnd = c.insertsAtEnd;
+            plan.target = Lang::Ru;
+            return plan;
+        }
+    }
     return plan;
 }
 
@@ -293,7 +315,8 @@ void App::processHookEvent(const HookEvent& ev) {
         return;
     }
     HWND fg = GetForegroundWindow();
-    bool allowed = settings_.enabled && isAllowedForeground(fg) &&
+    bool autoEnabled = settings_.enabled || settings_.fix_typos;
+    bool allowed = autoEnabled && isAllowedForeground(fg) &&
                    rules::isSafeForAutoSwitch(ev.word);
     ActionPlan plan;
     if (allowed) plan = decideAction(ev.word, fg);
@@ -364,7 +387,7 @@ void App::completeDeferredBoundary() {
     snap.original = ev.word;
     snap.replaced = plan.replacement;
     snap.layoutBefore = plan.before;
-    snap.layoutAfter = plan.after;
+    snap.layoutAfter = plan.layoutSwitch ? plan.after : nullptr;
     snap.originalTrailing = ev.separatorChar;
     snap.replacedTrailing = outSep;
     snap.foreground = fg;
@@ -624,8 +647,8 @@ void App::applySettings(const Settings& next) {
                           (s.hotkeyUndo != settings_.hotkeyUndo) ||
                           !hotkeysRegistered_;
     settings_ = s;
-    hook_.setEnabled(settings_.enabled);
-    if (!settings_.enabled) buffer_.reset();
+    hook_.setEnabled(settings_.enabled || settings_.fix_typos);
+    if (!settings_.enabled && !settings_.fix_typos) buffer_.reset();
     if (!settingsOpen_ && hotkeysChanged) registerAllHotkeys(false);
     if (!saveSettingsFile(settingsFilePath(), settings_) && !saveWarned_) {
         saveWarned_ = true;

@@ -63,6 +63,7 @@ add_executable(keyswitch_tests
     tests/test_detector.cpp
     tests/test_rules.cpp
     tests/test_typo.cpp
+    tests/test_app.cpp
     src/converter.cpp
     src/ru_dictionary.cpp
     src/typo_corrector.cpp
@@ -71,11 +72,20 @@ add_executable(keyswitch_tests
     src/settings.cpp
     src/hotkeys.cpp
     src/input_buffer.cpp
+    src/app.cpp
+    src/keyboard_hook.cpp
+    src/injector.cpp
+    src/layout_switcher.cpp
+    src/tray_ui.cpp
+    src/settings_ui.cpp
+    src/sound.cpp
+    src/autostart.cpp
+    src/clipboard_safe.cpp
 )
-target_include_directories(keyswitch_tests PRIVATE src)
+target_include_directories(keyswitch_tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(keyswitch_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     KS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(keyswitch_tests PRIVATE user32 gdi32)
+target_link_libraries(keyswitch_tests PRIVATE user32 shell32 advapi32 winmm gdi32)
 if(MINGW)
     target_link_options(keyswitch_tests PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
