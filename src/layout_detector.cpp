@@ -646,6 +646,12 @@ double heuristicScore(const std::wstring& lowerWord, Lang lang) {
 
 } // namespace
 
+void warmUp() {
+    // Build the dictionary sets ahead of time so the first real lookup never
+    // stalls the UI/hook thread after startup.
+    (void)sets();
+}
+
 bool isLetterWord(const std::wstring& word) {
     if (word.empty()) return false;
     for (wchar_t c : word)

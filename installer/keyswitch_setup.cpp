@@ -9,17 +9,27 @@
 #include <cwchar>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 constexpr UINT kPayloadResourceId = 301;
+constexpr UINT kUninstallIconResourceId = 102;
+constexpr UINT kSetupIconGroupId = 101;
 constexpr const wchar_t* kUninstallKey =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Keyswitch";
 constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr const wchar_t* kRunValue = L"Keyswitch";
 constexpr const wchar_t* kAppExeName = L"Keyswitch.exe";
 constexpr const wchar_t* kUninstallExeName = L"uninstall.exe";
+constexpr const wchar_t* kInstallStateName = L"Keyswitch.install.ini";
+
+struct InstallState {
+    bool desktopShortcut = false;
+    bool startMenu = true;
+    bool autostart = false;
+};
 
 enum ControlId : int {
     IDC_HEADER = 1001,
@@ -232,6 +242,110 @@ bool writeEmbeddedPayload(const std::wstring& target, std::wstring& err) {
     return ok;
 }
 
+// Replaces the icon resources (RT_GROUP_ICON 101 / RT_ICON 1..N) of the
+// written file with the orange icon embedded as RCDATA kUninstallIconResourceId.
+// The installation setup exe keeps its blue icon; only the copied uninstaller
+// is patched.
+bool applyUninstallerIcon(const std::wstring& target, std::wstring& err) {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(kUninstallIconResourceId), RT_RCDATA);
+    if (!res) {
+        err = L"В установщике отсутствует значок средства удаления.";
+        return false;
+    }
+    HGLOBAL handle = LoadResource(nullptr, res);
+    DWORD size = SizeofResource(nullptr, res);
+    const BYTE* data = handle ? static_cast<const BYTE*>(LockResource(handle)) : nullptr;
+    if (!data || size < 6 + 16) {
+        err = L"Не удалось прочитать значок средства удаления.";
+        return false;
+    }
+    auto rd16 = [](const BYTE* p) -> WORD { return static_cast<WORD>(p[0] | (p[1] << 8)); };
+    auto rd32 = [](const BYTE* p) -> DWORD {
+        return static_cast<DWORD>(p[0]) | (static_cast<DWORD>(p[1]) << 8) |
+               (static_cast<DWORD>(p[2]) << 16) | (static_cast<DWORD>(p[3]) << 24);
+    };
+    const WORD count = rd16(data + 4);
+    if (rd16(data) != 0 || rd16(data + 2) != 1 || count == 0 || count > 32 ||
+        size < 6u + static_cast<DWORD>(count) * 16u) {
+        err = L"Некорректный значок средства удаления.";
+        return false;
+    }
+
+    // Build RT_GROUP_ICON (GRPICONDIR + GRPICONDIRENTRY, 14 bytes each).
+    std::vector<BYTE> group(6 + static_cast<size_t>(count) * 14, 0);
+    group[2] = 1;
+    group[4] = static_cast<BYTE>(count);
+    group[5] = static_cast<BYTE>(count >> 8);
+    std::vector<std::pair<WORD, std::pair<const BYTE*, DWORD>>> images;
+    for (WORD i = 0; i < count; ++i) {
+        const BYTE* e = data + 6 + static_cast<size_t>(i) * 16;
+        DWORD imgSize = rd32(e + 8);
+        DWORD imgOff = rd32(e + 12);
+        if (imgOff > size || imgSize > size - imgOff) {
+            err = L"Некорректный значок средства удаления.";
+            return false;
+        }
+        const WORD id = static_cast<WORD>(i + 1);
+        images.push_back({id, {data + imgOff, imgSize}});
+        BYTE* g = group.data() + 6 + static_cast<size_t>(i) * 14;
+        g[0] = e[0];
+        g[1] = e[1];
+        g[2] = e[2];
+        g[3] = e[3];
+        g[4] = e[4];
+        g[5] = e[5];
+        g[6] = e[6];
+        g[7] = e[7];
+        g[8] = e[8];
+        g[9] = e[9];
+        g[10] = e[10];
+        g[11] = e[11];
+        g[12] = static_cast<BYTE>(id);
+        g[13] = static_cast<BYTE>(id >> 8);
+    }
+
+    WORD lang = static_cast<WORD>(MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL));
+    if (HMODULE self = GetModuleHandleW(nullptr)) {
+        ENUMRESLANGPROCW cb = [](HMODULE, LPCWSTR, LPCWSTR, WORD l, LPARAM p) -> BOOL {
+            *reinterpret_cast<WORD*>(p) = l;
+            return FALSE;
+        };
+        WORD found = 0;
+        EnumResourceLanguagesW(self, RT_GROUP_ICON, MAKEINTRESOURCEW(kSetupIconGroupId), cb,
+                               reinterpret_cast<LPARAM>(&found));
+        if (found != 0) {
+            lang = found;
+        } else {
+            EnumResourceLanguagesW(self, RT_ICON, MAKEINTRESOURCEW(1), cb,
+                                   reinterpret_cast<LPARAM>(&found));
+            if (found != 0) lang = found;
+        }
+    }
+
+    HANDLE update = BeginUpdateResourceW(target.c_str(), FALSE);
+    if (!update) {
+        err = L"Не удалось обновить значок средства удаления:\n" + target;
+        return false;
+    }
+    bool ok = true;
+    for (const auto& img : images) {
+        if (!UpdateResourceW(update, RT_ICON, MAKEINTRESOURCEW(img.first), lang,
+                             const_cast<BYTE*>(img.second.first), img.second.second)) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok && !UpdateResourceW(update, RT_GROUP_ICON, MAKEINTRESOURCEW(kSetupIconGroupId), lang,
+                               group.data(), static_cast<DWORD>(group.size())))
+        ok = false;
+    if (!EndUpdateResourceW(update, ok ? FALSE : TRUE)) ok = false;
+    if (!ok) {
+        err = L"Не удалось обновить значок средства удаления:\n" + target;
+        return false;
+    }
+    return true;
+}
+
 bool getProcessPath(DWORD pid, std::wstring& out) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) return false;
@@ -401,6 +515,81 @@ std::wstring readInstalledDir() {
     return std::wstring(buf);
 }
 
+bool readInstallState(const std::wstring& dir, InstallState& state) {
+    HANDLE h = CreateFileW(joinPath(dir, kInstallStateName).c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char buf[8192];
+    DWORD n = 0;
+    std::string text;
+    while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) text.append(buf, n);
+    CloseHandle(h);
+
+    auto parseBool = [](const std::wstring& v) {
+        return v == L"1" || toLower(v) == L"true" || toLower(v) == L"yes";
+    };
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::wstring wline(line.begin(), line.end());
+        wline = trim(wline);
+        pos = end + 1;
+        if (wline.empty() || wline[0] == L'#' || wline[0] == L';') continue;
+        size_t eq = wline.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        std::wstring key = toLower(trim(wline.substr(0, eq)));
+        std::wstring val = trim(wline.substr(eq + 1));
+        if (key == L"desktop_shortcut") state.desktopShortcut = parseBool(val);
+        else if (key == L"start_menu") state.startMenu = parseBool(val);
+        else if (key == L"autostart") state.autostart = parseBool(val);
+    }
+    return true;
+}
+
+bool writeInstallState(const std::wstring& dir, const InstallState& state, std::wstring& err) {
+    std::string text;
+    text += "desktop_shortcut=";
+    text += state.desktopShortcut ? "1\r\n" : "0\r\n";
+    text += "start_menu=";
+    text += state.startMenu ? "1\r\n" : "0\r\n";
+    text += "autostart=";
+    text += state.autostart ? "1\r\n" : "0\r\n";
+    HANDLE h = CreateFileW(joinPath(dir, kInstallStateName).c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        err = L"Не удалось сохранить параметры установки:\n" +
+              joinPath(dir, kInstallStateName);
+        return false;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+              written == text.size();
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) {
+        deleteFileIfExists(joinPath(dir, kInstallStateName));
+        err = L"Не удалось сохранить параметры установки:\n" +
+              joinPath(dir, kInstallStateName);
+    }
+    return ok != FALSE;
+}
+
+std::wstring desktopShortcutPath() {
+    std::wstring desktop;
+    if (!getFolderPath(CSIDL_DESKTOPDIRECTORY, desktop)) return L"";
+    return joinPath(desktop, L"Keyswitch.lnk");
+}
+
+std::wstring detectInstalledDir() {
+    std::wstring dir = readInstalledDir();
+    if (dir.empty()) return L"";
+    if (!fileExists(joinPath(dir, kAppExeName))) return L"";
+    return dir;
+}
+
 void reportProgress(int percent, const wchar_t* text) {
     if (!g_ui.hwnd) return;
     if (g_ui.progress) SendMessageW(g_ui.progress, PBM_SETPOS, static_cast<WPARAM>(percent), 0);
@@ -421,6 +610,16 @@ bool installKeyswitch(const std::wstring& dir, bool desktopShortcut, bool autost
         return false;
     }
 
+    // Preserve what previous installations created: a desktop shortcut must not
+    // be forgotten simply because the checkbox is unchecked during an update.
+    InstallState previousState{};
+    bool hadState = readInstallState(dir, previousState);
+    std::wstring existingDesktopShortcut = desktopShortcutPath();
+    bool desktopShortcutFinal = desktopShortcut ||
+                                (hadState && previousState.desktopShortcut) ||
+                                (!existingDesktopShortcut.empty() &&
+                                 fileExists(existingDesktopShortcut));
+
     reportProgress(15, L"Подготовка к установке...");
     // Stop both a previously installed copy and any running portable copy so
     // only the freshly installed program remains active.
@@ -437,6 +636,10 @@ bool installKeyswitch(const std::wstring& dir, bool desktopShortcut, bool autost
         err = L"Не удалось создать средство удаления:\n" + uninstallerPath;
         return false;
     }
+    if (!applyUninstallerIcon(uninstallerPath, err)) {
+        deleteFileIfExists(uninstallerPath);
+        return false;
+    }
 
     reportProgress(70, L"Создание ярлыков...");
     std::wstring startMenu;
@@ -449,13 +652,16 @@ bool installKeyswitch(const std::wstring& dir, bool desktopShortcut, bool autost
                            L"Удалить Keyswitch", uninstallerPath, 0);
         }
     }
-    if (desktopShortcut) {
-        std::wstring desktop;
-        if (getFolderPath(CSIDL_DESKTOPDIRECTORY, desktop)) {
-            createShortcut(joinPath(desktop, L"Keyswitch.lnk"), exePath, L"", L"Keyswitch",
-                           exePath, 0);
-        }
+    if (desktopShortcutFinal && !existingDesktopShortcut.empty()) {
+        // Re-point an inherited shortcut to the new installation location.
+        createShortcut(existingDesktopShortcut, exePath, L"", L"Keyswitch", exePath, 0);
     }
+
+    InstallState state;
+    state.desktopShortcut = desktopShortcutFinal;
+    state.startMenu = true;
+    state.autostart = autostart;
+    if (!writeInstallState(dir, state, err)) return false;
 
     reportProgress(85, L"Настройка автозапуска...");
     // Always replace or remove the existing autostart entry (for example one
@@ -481,17 +687,23 @@ bool installKeyswitch(const std::wstring& dir, bool desktopShortcut, bool autost
     return true;
 }
 
-void removeShortcuts() {
-    std::wstring startMenu;
-    if (getFolderPath(CSIDL_COMMON_PROGRAMS, startMenu)) {
-        std::wstring group = joinPath(startMenu, L"Keyswitch");
-        deleteFileIfExists(joinPath(group, L"Keyswitch.lnk"));
-        deleteFileIfExists(joinPath(group, L"Удалить Keyswitch.lnk"));
-        RemoveDirectoryW(group.c_str());
+void removeShortcuts(const InstallState* state) {
+    // Without a state file (older installations) keep the legacy behaviour
+    // and remove both shortcuts; otherwise follow the saved install options.
+    if (!state || state->startMenu) {
+        std::wstring startMenu;
+        if (getFolderPath(CSIDL_COMMON_PROGRAMS, startMenu)) {
+            std::wstring group = joinPath(startMenu, L"Keyswitch");
+            deleteFileIfExists(joinPath(group, L"Keyswitch.lnk"));
+            deleteFileIfExists(joinPath(group, L"Удалить Keyswitch.lnk"));
+            RemoveDirectoryW(group.c_str());
+        }
     }
-    std::wstring desktop;
-    if (getFolderPath(CSIDL_DESKTOPDIRECTORY, desktop))
-        deleteFileIfExists(joinPath(desktop, L"Keyswitch.lnk"));
+    if (!state || state->desktopShortcut) {
+        std::wstring desktop;
+        if (getFolderPath(CSIDL_DESKTOPDIRECTORY, desktop))
+            deleteFileIfExists(joinPath(desktop, L"Keyswitch.lnk"));
+    }
 }
 
 bool spawnCleanupHelper(const std::wstring& dir) {
@@ -526,13 +738,17 @@ bool performUninstall(const std::wstring& dir, std::wstring& err) {
     std::wstring self = selfPath();
     bool selfInDir = startsWithNoCase(self, dir + L"\\");
 
+    InstallState state{};
+    bool hasState = readInstallState(dir, state);
+
     closeKeyswitchInstance(dir);
     removeRunAutostartIfOurs(dir);
-    removeShortcuts();
+    removeShortcuts(hasState ? &state : nullptr);
     removeUninstallRegistry();
 
     deleteFileIfExists(joinPath(dir, kAppExeName));
     deleteFileIfExists(joinPath(dir, L"Keyswitch.ini"));
+    deleteFileIfExists(joinPath(dir, kInstallStateName));
     if (!selfInDir) deleteFileIfExists(joinPath(dir, kUninstallExeName));
 
     if (!selfInDir) {
@@ -560,6 +776,7 @@ int runCleanupHelper(const std::wstring& dir, DWORD parentPid) {
     }
     deleteFileIfExists(joinPath(dir, kAppExeName));
     deleteFileIfExists(joinPath(dir, L"Keyswitch.ini"));
+    deleteFileIfExists(joinPath(dir, kInstallStateName));
     if (removed) {
         if (!RemoveDirectoryW(dir.c_str()) && dirExists(dir)) {
             MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -830,8 +1047,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_ui.btnCancel = createControl(L"BUTTON", L"Отмена", WS_TABSTOP | BS_PUSHBUTTON, 0,
                                        280, 258, 102, 29, IDC_BTN_CANCEL);
 
-        SetWindowTextW(g_ui.editDir, defaultInstallDir().c_str());
-        SendMessageW(g_ui.chkDesktop, BM_SETCHECK, BST_UNCHECKED, 0);
+        std::wstring installedDir = detectInstalledDir();
+        SetWindowTextW(g_ui.editDir,
+                       (installedDir.empty() ? defaultInstallDir() : installedDir).c_str());
+        InstallState existingState{};
+        bool hasState = !installedDir.empty() && readInstallState(installedDir, existingState);
+        std::wstring existingDesktopShortcut = desktopShortcutPath();
+        bool desktopShortcutExists =
+            (hasState && existingState.desktopShortcut) ||
+            (!existingDesktopShortcut.empty() && fileExists(existingDesktopShortcut));
+        SendMessageW(g_ui.chkDesktop, BM_SETCHECK,
+                     desktopShortcutExists ? BST_CHECKED : BST_UNCHECKED, 0);
         // Preserve an existing autostart choice (including a portable copy's
         // entry); the installer will repoint it to the installed program.
         SendMessageW(g_ui.chkAutostart, BM_SETCHECK,

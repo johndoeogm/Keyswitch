@@ -45,8 +45,10 @@ private:
     LRESULT wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void processHookEvents();
+    void processHookEvent(const HookEvent& ev);
+    void completeDeferredBoundary();
+    void maintainHook();
     ActionPlan decideAction(const std::wstring& word, HWND fg);
-    bool predictBoundaryAction(const std::wstring& word, unsigned vk);
     bool isAllowedForeground(HWND fg);
 
     void handleTrayCommand(int cmd);
@@ -64,6 +66,13 @@ private:
     InputBuffer buffer_;
     KeyboardHook hook_;
     UndoSnapshot undo_;
+    struct DeferredBoundary {
+        bool active = false;
+        HookEvent ev;
+        ActionPlan plan;
+        HWND foreground = nullptr;
+    };
+    DeferredBoundary deferred_;
     bool hotkeysRegistered_ = false;
     bool hotkeyConvertOk_ = false;
     bool hotkeyUndoOk_ = false;

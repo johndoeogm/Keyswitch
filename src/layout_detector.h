@@ -7,6 +7,10 @@ namespace detector {
 
 enum class Decision { Keep, SwitchToRu, SwitchToEn };
 
+// Pre-initializes the embedded dictionaries (idempotent, thread-safe after
+// the first call on the UI thread before the hook is installed).
+void warmUp();
+
 // Pure logic: decides whether a just-typed word looks like it was typed in the
 // wrong layout. currentLayout is the layout that is active right now.
 Decision detect(const std::wstring& word, Lang currentLayout);

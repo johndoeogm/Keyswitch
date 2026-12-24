@@ -22,12 +22,17 @@ struct HookEvent {
 // message loop).
 class KeyboardHook {
 public:
-    using Predictor = std::function<bool(const std::wstring& word, unsigned vk)>;
     using Activity = std::function<void()>;
 
     bool install(HWND notifyWnd, unsigned notifyMsg, InputBuffer* buffer,
-                 Predictor predictor, Activity activity);
+                 Activity activity);
+    // Re-installs both hooks without touching the event queue or buffer.
+    // Used by the watchdog because Windows can silently remove a low-level
+    // hook that timed out.
+    bool reinstall();
     void uninstall();
+
+    bool installed() const { return hook_ != nullptr; }
 
     void setEnabled(bool e) { enabled_ = e; }
     bool enabled() const { return enabled_; }
@@ -56,7 +61,6 @@ private:
     HWND notifyWnd_ = nullptr;
     unsigned notifyMsg_ = 0;
     InputBuffer* buffer_ = nullptr;
-    Predictor predictor_;
     Activity activity_;
     bool enabled_ = false;
 

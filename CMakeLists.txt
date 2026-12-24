@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Single source of truth for the application version (X.XXX).
-set(KS_VERSION "1.001")
+set(KS_VERSION "1.002")
 string(REPLACE "." ";" _ks_version_parts "${KS_VERSION}")
 list(GET _ks_version_parts 0 _ks_ver_major)
 list(GET _ks_version_parts 1 _ks_ver_build)
@@ -77,9 +77,9 @@ if(WIN32)
     set(KS_APP_EXE_PATH "${CMAKE_CURRENT_BINARY_DIR}/${KS_APP_EXE_NAME}")
     configure_file(installer/KeyswitchSetup.rc.in
                    ${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc @ONLY)
-    # Rebuild the installer resource when the embedded payload changes.
+    # Rebuild the installer resource when the embedded payload or icons change.
     set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc
-        PROPERTIES OBJECT_DEPENDS "${KS_APP_EXE_PATH}")
+        PROPERTIES OBJECT_DEPENDS "${KS_APP_EXE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/icon_orange.ico")
     add_executable(KeyswitchSetup WIN32
         installer/keyswitch_setup.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/KeyswitchSetup.rc

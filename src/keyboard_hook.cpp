@@ -67,11 +67,10 @@ void KeyboardHook::resetBufferWithUndoInvalidation() {
 }
 
 bool KeyboardHook::install(HWND notifyWnd, unsigned notifyMsg, InputBuffer* buffer,
-                           Predictor predictor, Activity activity) {
+                           Activity activity) {
     notifyWnd_ = notifyWnd;
     notifyMsg_ = notifyMsg;
     buffer_ = buffer;
-    predictor_ = std::move(predictor);
     activity_ = std::move(activity);
     s_instance = this;
     HHOOK kb = SetWindowsHookExW(WH_KEYBOARD_LL, hookProcStatic,
@@ -81,6 +80,27 @@ bool KeyboardHook::install(HWND notifyWnd, unsigned notifyMsg, InputBuffer* buff
         HHOOK ms = SetWindowsHookExW(WH_MOUSE_LL, mouseHookProcStatic,
                                      GetModuleHandleW(nullptr), 0);
         mouseHook_ = ms; // best-effort: without it clicks do not reset undo
+    }
+    return kb != nullptr;
+}
+
+bool KeyboardHook::reinstall() {
+    if (!s_instance) return false;
+    if (mouseHook_) {
+        UnhookWindowsHookEx(static_cast<HHOOK>(mouseHook_));
+        mouseHook_ = nullptr;
+    }
+    if (hook_) {
+        UnhookWindowsHookEx(static_cast<HHOOK>(hook_));
+        hook_ = nullptr;
+    }
+    HHOOK kb = SetWindowsHookExW(WH_KEYBOARD_LL, hookProcStatic,
+                                 GetModuleHandleW(nullptr), 0);
+    hook_ = kb;
+    if (kb) {
+        HHOOK ms = SetWindowsHookExW(WH_MOUSE_LL, mouseHookProcStatic,
+                                     GetModuleHandleW(nullptr), 0);
+        mouseHook_ = ms;
     }
     return kb != nullptr;
 }
@@ -150,8 +170,12 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                               static_cast<LPARAM>(lParam));
     }
 
+    // Ignore transient NULL foreground windows (common during startup/focus
+    // transitions): reset the token only when focus actually moves to another
+    // window. Fall back to the last known window for layout resolution.
     HWND fg = GetForegroundWindow();
-    if (fg != lastForeground_) {
+    if (!fg) fg = lastForeground_;
+    if (fg && fg != lastForeground_) {
         lastForeground_ = fg;
         resetBufferWithUndoInvalidation();
         HookEvent ev;
@@ -238,21 +262,17 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
     for (int i = 0; i < n; ++i) {
         wchar_t ch = buf[i];
         if (ch == L'\r' || ch == L'\n' || ch == L'\t') {
-            // Enter/Tab: control boundary. Swallow only when a conversion is
-            // predicted, so the separator can be re-injected after replacement.
+            // Enter/Tab: control boundary. Swallow and let the UI thread
+            // decide (it re-injects the separator when no conversion happens).
+            // No detector work is allowed inside the low-level hook callback.
             if (buffer_ && !buffer_->empty()) {
-                std::wstring word = buffer_->word();
-                bool act = enabled_ && predictor_ && predictor_(word, vk);
-                if (act) {
-                    if (buffer_) buffer_->reset();
-                    HookEvent ev;
-                    ev.kind = HookEvent::Kind::ControlBoundary;
-                    ev.word = std::move(word);
-                    ev.separatorVk = vk;
-                    push(std::move(ev));
-                    return 1; // swallow, will be re-injected by UI thread
-                }
-                resetBufferWithUndoInvalidation();
+                HookEvent ev;
+                ev.kind = HookEvent::Kind::ControlBoundary;
+                ev.word = buffer_->word();
+                ev.separatorVk = vk;
+                buffer_->reset();
+                push(std::move(ev));
+                return 1; // swallow, will be re-injected by UI thread
             }
             return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
                                   static_cast<LPARAM>(lParam));
