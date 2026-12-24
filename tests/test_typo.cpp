@@ -6,6 +6,39 @@
 #include <vector>
 
 #include "ru_dictionary.h"
+#include "typo_corrector.h"
+
+namespace {
+
+// Loads res/ru_words.txt into the ru_dictionary module once and returns a
+// lookup lambda over it. Used for tests that exercise the real shipped list.
+typo::Lookup realDictionaryLookup() {
+    static bool loaded = false;
+    if (!loaded) {
+        const std::string path = std::string(KS_SOURCE_DIR) + "/res/ru_words.txt";
+        std::ifstream ifs(path, std::ios::binary);
+        std::string data((std::istreambuf_iterator<char>(ifs)),
+                         std::istreambuf_iterator<char>());
+        ru_dictionary::loadFromUtf8(data.data(), data.size());
+        loaded = true;
+    }
+    return [](const std::wstring& w) { return ru_dictionary::contains(w); };
+}
+
+std::set<std::wstring> sampleWords() {
+    return {
+        L"новую", L"функцию", L"первой", L"вселенной", L"смешанный",
+        L"через", L"первый", L"раз", L"все", L"это", L"привет",
+    };
+}
+
+typo::Lookup setLookup(std::set<std::wstring> words) {
+    return [words = std::move(words)](const std::wstring& w) {
+        return words.count(w) != 0;
+    };
+}
+
+} // namespace
 
 // Verifies the generated embedded-dictionary source file committed in res/.
 TEST(ru_words_file_format_and_control_words) {
@@ -108,4 +141,161 @@ TEST(ru_dictionary_load_and_lookup) {
     CHECK(!ru_dictionary::isLoaded());
     CHECK(!ru_dictionary::contains(L"слово"));
     ru_dictionary::reset();
+}
+
+TEST(typo_corrector_required_examples) {
+    typo::Lookup dict = realDictionaryLookup();
+
+    typo::Correction c = typo::correctWord(L"нуовую", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"новую");
+    // "нуовую" has an extra "у" (6 letters -> 5), so this is a deletion.
+    CHECK(c.kind == typo::Kind::Delete);
+    CHECK(!c.insertsAtEnd);
+
+    c = typo::correctWord(L"функицю", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"функцию");
+    CHECK(c.kind == typo::Kind::Transpose);
+
+    c = typo::correctWord(L"первйо", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"первой");
+
+    c = typo::correctWord(L"вслеенной", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"вселенной");
+
+    c = typo::correctWord(L"чререз", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"через");
+    CHECK(c.kind == typo::Kind::Delete);
+
+    c = typo::correctWord(L"смешаный", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"смешанный");
+    CHECK(c.kind == typo::Kind::Insert);
+    CHECK(!c.insertsAtEnd);
+}
+
+TEST(typo_corrector_forbids_substitution_and_keeps_words) {
+    typo::Lookup dict = realDictionaryLookup();
+
+    typo::Correction c = typo::correctWord(L"карова", dict);
+    CHECK(!c.changed);
+    c = typo::correctWord(L"превет", dict);
+    CHECK(!c.changed);
+
+    const wchar_t* unchanged[] = {
+        L"новую", L"функцию", L"первой", L"вселенной", L"смешанный", L"через",
+    };
+    for (const wchar_t* w : unchanged) {
+        c = typo::correctWord(w, dict);
+        if (c.changed) {
+            std::cerr << "  changed dictionary word\n";
+            CHECK(false);
+        }
+    }
+}
+
+TEST(typo_corrector_case_restoration) {
+    typo::Lookup dict = realDictionaryLookup();
+
+    typo::Correction c = typo::correctWord(L"Нуовую", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"Новую");
+
+    c = typo::correctWord(L"НУОВУЮ", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"НОВУЮ");
+
+    c = typo::correctWord(L"НуОвую", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"Новую");
+
+    // Mixed-case dictionary word is protected.
+    c = typo::correctWord(L"ВСе", dict);
+    CHECK(!c.changed);
+}
+
+TEST(typo_corrector_ambiguity_and_filters) {
+    // Two different valid candidates: deletion "аб" and transposition "баб".
+    typo::Lookup ambig = setLookup({L"аб", L"баб"});
+    typo::Correction c = typo::correctWord(L"абб", ambig);
+    CHECK(!c.changed);
+
+    // Non-Russian / mixed / digits / symbols / too short / too long.
+    typo::Lookup any = [](const std::wstring&) { return true; };
+    const std::wstring longWord(33, L'а');
+    const wchar_t* skipped[] = {
+        L"", L"а", L"a", L"и", L"ghbdtn", L"тест1", L"тест-тест", L"тест.",
+        L"тестa", longWord.c_str(),
+    };
+    for (const wchar_t* w : skipped) {
+        CHECK(!typo::isRussianWordToken(w));
+        c = typo::correctWord(w, any);
+        if (c.changed) {
+            std::cerr << "  corrected invalid token\n";
+            CHECK(false);
+        }
+    }
+    CHECK(typo::isRussianWordToken(L"нуовую"));
+    CHECK(typo::isRussianWordToken(L"Нуовую"));
+    CHECK(typo::isRussianWordToken(L"ёж"));
+    CHECK(typo::isRussianWordToken(L"Ёж"));
+}
+
+TEST(typo_corrector_inserts_at_end) {
+    typo::Lookup dict = setLookup({L"привет"});
+    typo::Correction c = typo::correctWord(L"приве", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"привет");
+    CHECK(c.kind == typo::Kind::Insert);
+    CHECK(c.insertsAtEnd);
+
+    typo::Lookup dict2 = setLookup({L"смешанный"});
+    c = typo::correctWord(L"смешаный", dict2);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"смешанный");
+    CHECK(c.kind == typo::Kind::Insert);
+    CHECK(!c.insertsAtEnd);
+}
+
+TEST(typo_split_pair_basic) {
+    typo::Lookup dict = setLookup({L"первый", L"раз"});
+    std::wstring outPrev, outNext;
+    CHECK(typo::correctSplitPair(L"первы", L' ', L"йраз", outPrev, outNext, dict));
+    CHECK_EQ_STR(outPrev, L"первый");
+    CHECK_EQ_STR(outNext, L"раз");
+
+    // No second valid word: no transfer.
+    outPrev.clear();
+    outNext.clear();
+    CHECK(!typo::correctSplitPair(L"первы", L' ', L"йод", outPrev, outNext, dict));
+
+    // Case restoration: sentence case and all caps.
+    CHECK(typo::correctSplitPair(L"Первы", L' ', L"Йраз", outPrev, outNext, dict));
+    CHECK_EQ_STR(outPrev, L"Первый");
+    CHECK_EQ_STR(outNext, L"Раз");
+    CHECK(typo::correctSplitPair(L"ПЕРВЫ", L' ', L"ЙРАЗ", outPrev, outNext, dict));
+    CHECK_EQ_STR(outPrev, L"ПЕРВЫЙ");
+    CHECK_EQ_STR(outNext, L"РАЗ");
+
+    // Punctuation separator or too-short next word do not split.
+    CHECK(!typo::correctSplitPair(L"первы", L',', L"йраз", outPrev, outNext, dict));
+    CHECK(!typo::correctSplitPair(L"первы", L' ', L"я", outPrev, outNext, dict));
+    CHECK(!typo::correctSplitPair(L"", L' ', L"йраз", outPrev, outNext, dict));
+
+    // Meaningful pair of dictionary words is not touched.
+    typo::Lookup both = setLookup({L"все", L"это", L"всеэ", L"то"});
+    CHECK(!typo::correctSplitPair(L"все", L' ', L"это", outPrev, outNext, both));
+}
+
+TEST(typo_split_pair_with_real_dictionary) {
+    typo::Lookup dict = realDictionaryLookup();
+    std::wstring outPrev, outNext;
+    CHECK(typo::correctSplitPair(L"первы", L' ', L"йраз", outPrev, outNext, dict));
+    CHECK_EQ_STR(outPrev, L"первый");
+    CHECK_EQ_STR(outNext, L"раз");
+    CHECK(!typo::correctSplitPair(L"первы", L' ', L"йод", outPrev, outNext, dict));
 }

@@ -40,6 +40,7 @@ set(KS_APP_SOURCES
     src/autostart.cpp
     src/clipboard_safe.cpp
     src/ru_dictionary.cpp
+    src/typo_corrector.cpp
 )
 
 add_executable(Keyswitch WIN32 ${KS_APP_SOURCES} Keyswitch.rc)
@@ -64,6 +65,7 @@ add_executable(keyswitch_tests
     tests/test_typo.cpp
     src/converter.cpp
     src/ru_dictionary.cpp
+    src/typo_corrector.cpp
     src/layout_detector.cpp
     src/rules.cpp
     src/settings.cpp
