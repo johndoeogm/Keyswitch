@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Single source of truth for the application version (X.XXX).
-set(KS_VERSION "1.005")
+set(KS_VERSION "1.006")
 string(REPLACE "." ";" _ks_version_parts "${KS_VERSION}")
 list(GET _ks_version_parts 0 _ks_ver_major)
 list(GET _ks_version_parts 1 _ks_ver_build)
