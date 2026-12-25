@@ -9,6 +9,7 @@
 #include "injector.h"
 #include "layout_detector.h"
 #include "layout_switcher.h"
+#include "overlay_ui.h"
 #include "resource.h"
 #include "rules.h"
 #include "ru_dictionary.h"
@@ -111,11 +112,66 @@ std::wstring applyWordCase(const std::wstring& original,
     return candidateLower;
 }
 
+std::wstring truncateForOverlay(const std::wstring& s, size_t maxChars = 40) {
+    if (s.size() <= maxChars) return s;
+    if (maxChars <= 3) return s.substr(0, maxChars);
+    return s.substr(0, maxChars - 3) + L"...";
+}
+
+std::wstring normalizeForOverlay(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        if (c == L'\r' || c == L'\n' || c == L'\t') {
+            if (!out.empty() && out.back() != L' ') out.push_back(L' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    // trim spaces
+    size_t a = 0;
+    while (a < out.size() && out[a] == L' ') ++a;
+    size_t b = out.size();
+    while (b > a && out[b - 1] == L' ') --b;
+    return out.substr(a, b - a);
+}
+
+std::wstring quoteForOverlay(const std::wstring& s) {
+    return L"\x00AB" + s + L"\x00BB"; // « »
+}
+
+std::wstring formatCorrectionMessage(ActionKind kind, const std::wstring& before,
+                                     const std::wstring& after, bool undoAction,
+                                     bool redoAction, bool skipped) {
+    const std::wstring from = truncateForOverlay(normalizeForOverlay(before));
+    const std::wstring to = truncateForOverlay(normalizeForOverlay(after));
+
+    if (skipped) {
+        return L"Опечатка не исправлена: " + quoteForOverlay(from);
+    }
+    if (undoAction) {
+        return L"Отмена: " + quoteForOverlay(from) + L" \x2192 " + quoteForOverlay(to);
+    }
+    if (redoAction) {
+        return L"Повтор: " + quoteForOverlay(from) + L" \x2192 " + quoteForOverlay(to);
+    }
+
+    const wchar_t* label = L"Исправление";
+    switch (kind) {
+        case ActionKind::Layout:        label = L"Раскладка"; break;
+        case ActionKind::Typo:          label = L"Опечатка"; break;
+        case ActionKind::DoubleCapital: label = L"Регистр"; break;
+        case ActionKind::None:          label = L"Конвертация"; break;
+    }
+    return std::wstring(label) + L": " + quoteForOverlay(from) + L" \x2192 " + quoteForOverlay(to);
+}
+
 } // namespace
 
 int App::run(HINSTANCE hInst) {
     hInst_ = hInst;
     sound::init(hInst);
+    overlay_ui::init(hInst);
 
     // Load settings (defaults if the file is missing/unreadable).
     loadSettingsFile(settingsFilePath(), settings_);
@@ -163,6 +219,7 @@ int App::run(HINSTANCE hInst) {
 
 void App::cleanup() {
     closeSettingsDialog();
+    overlay_ui::cleanup();
     if (hotkeysRegistered_ && hwnd_) {
         unregisterHotkey(hwnd_, ID_HOTKEY_CONVERT);
         unregisterHotkey(hwnd_, ID_HOTKEY_UNDO);
@@ -318,6 +375,25 @@ void App::playTypoFeedback() {
         return;
     }
     sound::playTypo();
+}
+
+void App::notifyCorrection(ActionKind kind, const std::wstring& before,
+                           const std::wstring& after, bool undoAction,
+                           bool redoAction, bool skipped) {
+    if (testHooks_) {
+        AppTestHooks::OverlayEvent ev;
+        ev.kind = kind;
+        ev.original = before;
+        ev.corrected = after;
+        ev.undo = undoAction || redoAction;
+        ev.skipped = skipped;
+        testHooks_->overlays.push_back(std::move(ev));
+        return;
+    }
+    if (!settings_.overlay) return;
+    const std::wstring msg =
+        formatCorrectionMessage(kind, before, after, undoAction, redoAction, skipped);
+    if (!msg.empty()) overlay_ui::show(msg);
 }
 
 void App::armDeferredTimer() {
@@ -492,6 +568,12 @@ void App::processHookEvent(const HookEvent& ev) {
             // The key was swallowed by the hook, so re-inject the separator.
             sendKey(ev.separatorVk);
             invalidateUndo();
+            if (allowed && settings_.fix_typos && typo::isRussianWordToken(ev.word)) {
+                const std::wstring lower = lowerCopy(ev.word);
+                if (!ru_dictionary::contains(lower)) {
+                    notifyCorrection(ActionKind::Typo, ev.word, ev.word, false, false, true);
+                }
+            }
             return;
         }
         bool ok = sendReplacement(ev.word.size(), plan.replacement, 0,
@@ -511,6 +593,7 @@ void App::processHookEvent(const HookEvent& ev) {
             else
                 playFeedback();
         }
+        notifyCorrection(plan.kind, ev.word, plan.replacement);
         return;
     }
 
@@ -519,6 +602,12 @@ void App::processHookEvent(const HookEvent& ev) {
     // word and the separator — without blocking the message loop, so hook
     // callbacks keep being serviced during the delay.
     if (!plan.act) {
+        if (allowed && settings_.fix_typos && typo::isRussianWordToken(ev.word)) {
+            const std::wstring lower = lowerCopy(ev.word);
+            if (!ru_dictionary::contains(lower)) {
+                notifyCorrection(ActionKind::Typo, ev.word, ev.word, false, false, true);
+            }
+        }
         // Ordinary typing/boundaries do not invalidate the last correction;
         // tail characters are recorded through onHookActivity().
         return;
@@ -597,6 +686,7 @@ void App::completeDeferredBoundary() {
         else
             playFeedback();
     }
+    notifyCorrection(plan.kind, ev.word, plan.replacement);
     processHookEvents();
 }
 
@@ -660,6 +750,7 @@ void App::handleManualConvert() {
         snap.foreground = fg;
         undo_ = snap;
         if (settings_.sound) sound::play();
+        notifyCorrection(ActionKind::None, word, repl);
         return;
     }
 
@@ -738,6 +829,7 @@ bool App::handleManualConvertSelection(HWND fg) {
                 layout_switcher::switchToLang(to);
                 invalidateUndo();
                 if (settings_.sound) sound::play();
+                notifyCorrection(ActionKind::None, text, conv);
                 converted = true;
             }
         }
@@ -755,6 +847,10 @@ void App::handleUndo() {
         return;
     }
     UndoSnapshot& snap = undo_;
+    std::wstring overlayBefore;
+    std::wstring overlayAfter;
+    bool didUndo = false;
+    bool didRedo = false;
     if (!snap.undone) {
         // First press: restore the original text/layout/separator while
         // preserving any text typed after the correction. Held modifiers are
@@ -770,6 +866,9 @@ void App::handleUndo() {
             return;
         if (snap.layoutBefore) switchLayout(snap.layoutBefore);
         snap.undone = true;
+        overlayBefore = snap.replaced;
+        overlayAfter = snap.original;
+        didUndo = true;
     } else {
         // Second press: redo the conversion, again preserving typed tail text.
         const size_t shown = snap.original.size() +
@@ -783,11 +882,15 @@ void App::handleUndo() {
         if (snap.layoutAfter) switchLayout(snap.layoutAfter);
         else if (snap.layoutBefore) switchLayout(snap.layoutBefore);
         snap.undone = false;
+        overlayBefore = snap.original;
+        overlayAfter = snap.replaced;
+        didRedo = true;
     }
     // The editor text changed behind the buffer's back; forget the stale last
     // word so manual conversion cannot act on text that is no longer there.
     buffer_.reset();
     if (settings_.sound) playFeedback();
+    notifyCorrection(ActionKind::None, overlayBefore, overlayAfter, didUndo, didRedo, false);
 }
 
 void App::handleTrayCommand(int cmd) {

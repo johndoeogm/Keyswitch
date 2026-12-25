@@ -44,12 +44,20 @@ struct AppTestHooks {
         unsigned trailingVk = 0;
         bool releaseModifiers = false;
     };
+    struct OverlayEvent {
+        ActionKind kind = ActionKind::None;
+        std::wstring original;
+        std::wstring corrected;
+        bool undo = false;
+        bool skipped = false; // typo candidate was not corrected
+    };
     HWND foreground = nullptr;
     bool foregroundAllowed = true;
     bool injectOk = true;
     std::vector<Injection> replacements;
     std::vector<unsigned> keys;
     std::vector<HKL> layoutSwitches;
+    std::vector<OverlayEvent> overlays;
     int sounds = 0;
     int typoSounds = 0;
     int deferredTimers = 0;
@@ -91,6 +99,9 @@ private:
     void switchLayout(HKL hkl);
     void playFeedback();
     void playTypoFeedback();
+    void notifyCorrection(ActionKind kind, const std::wstring& before,
+                          const std::wstring& after, bool undoAction = false,
+                          bool redoAction = false, bool skipped = false);
     void armDeferredTimer();
 
     void handleTrayCommand(int cmd);

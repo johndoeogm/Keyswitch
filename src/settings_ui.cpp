@@ -22,6 +22,7 @@ enum ControlId {
     IDC_STATIC_HINT = 1009,
     IDC_STATIC_VERSION = 1011,
     IDC_CHK_FIX_TYPOS = 1012,
+    IDC_CHK_OVERLAY = 1013,
 };
 
 struct DialogState {
@@ -30,6 +31,7 @@ struct DialogState {
     HWND chkSound = nullptr;
     HWND chkAutostart = nullptr;
     HWND chkFixTypos = nullptr;
+    HWND chkOverlay = nullptr;
     HWND btnConvert = nullptr;
     HWND btnUndo = nullptr;
     HWND hintConvert = nullptr;
@@ -97,6 +99,8 @@ void readControls() {
         SendMessageW(g_dlg.chkAutostart, BM_GETCHECK, 0, 0) == BST_CHECKED;
     g_dlg.working.fix_typos =
         SendMessageW(g_dlg.chkFixTypos, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    g_dlg.working.overlay =
+        SendMessageW(g_dlg.chkOverlay, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
 
 void applyNow() {
@@ -253,7 +257,7 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
     g_dlg.onApply = onApply;
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    RECT rc{0, 0, 340, 336};
+    RECT rc{0, 0, 340, 364};
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
@@ -289,38 +293,42 @@ bool showSettingsDialog(void* hInstance, HWND owner, const Settings& current,
                 BS_AUTOCHECKBOX | WS_TABSTOP, 20, 74, 300, 24, IDC_CHK_SOUND);
     createChild(hwnd, L"BUTTON", L"Запускать с Windows",
                 BS_AUTOCHECKBOX | WS_TABSTOP, 20, 102, 300, 24, IDC_CHK_AUTOSTART);
+    createChild(hwnd, L"BUTTON", L"Показывать уведомление об исправлении",
+                BS_AUTOCHECKBOX | WS_TABSTOP, 20, 130, 300, 24, IDC_CHK_OVERLAY);
     createChild(hwnd, L"STATIC", L"Ручная конвертация последнего слова / выделения:",
-                SS_LEFT, 20, 138, 300, 20, -1);
-    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 162, 150, 30,
+                SS_LEFT, 20, 166, 300, 20, -1);
+    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 190, 150, 30,
                 IDC_BTN_CONVERT);
     createChild(hwnd, L"STATIC", L"Отменить последнее исправление:", SS_LEFT, 20,
-                202, 300, 20, -1);
-    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 226, 150, 30,
+                230, 300, 20, -1);
+    createChild(hwnd, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 20, 254, 150, 30,
                 IDC_BTN_UNDO);
 
     g_dlg.chkEnabled = GetDlgItem(hwnd, IDC_CHK_ENABLED);
     g_dlg.chkFixTypos = GetDlgItem(hwnd, IDC_CHK_FIX_TYPOS);
     g_dlg.chkSound = GetDlgItem(hwnd, IDC_CHK_SOUND);
     g_dlg.chkAutostart = GetDlgItem(hwnd, IDC_CHK_AUTOSTART);
+    g_dlg.chkOverlay = GetDlgItem(hwnd, IDC_CHK_OVERLAY);
     g_dlg.btnConvert = GetDlgItem(hwnd, IDC_BTN_CONVERT);
     g_dlg.btnUndo = GetDlgItem(hwnd, IDC_BTN_UNDO);
-    g_dlg.hintConvert = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 162, 148, 34,
+    g_dlg.hintConvert = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 190, 148, 34,
                                     IDC_STATIC_HINT);
-    g_dlg.hintUndo = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 226, 148, 34,
+    g_dlg.hintUndo = createChild(hwnd, L"STATIC", L"", SS_LEFT, 178, 254, 148, 34,
                                  IDC_STATIC_HINT + 1);
 
     SendMessageW(g_dlg.chkEnabled, BM_SETCHECK, g_dlg.working.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_dlg.chkFixTypos, BM_SETCHECK, g_dlg.working.fix_typos ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_dlg.chkSound, BM_SETCHECK, g_dlg.working.sound ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_dlg.chkAutostart, BM_SETCHECK, g_dlg.working.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_dlg.chkOverlay, BM_SETCHECK, g_dlg.working.overlay ? BST_CHECKED : BST_UNCHECKED, 0);
     updateHotkeyButtons();
 
     createChild(hwnd, L"STATIC", L"Версия " KS_VERSION_STRING,
-                SS_LEFT | SS_CENTERIMAGE, 18, 284, 108, 30, IDC_STATIC_VERSION);
+                SS_LEFT | SS_CENTERIMAGE, 18, 312, 108, 30, IDC_STATIC_VERSION);
     HWND btnOk = createChild(hwnd, L"BUTTON", L"ОК", BS_DEFPUSHBUTTON | WS_TABSTOP,
-                             130, 284, 90, 30, IDC_BTN_OK);
+                             130, 312, 90, 30, IDC_BTN_OK);
     HWND btnCancel = createChild(hwnd, L"BUTTON", L"Отмена", BS_PUSHBUTTON | WS_TABSTOP,
-                                 230, 284, 90, 30, IDC_BTN_CANCEL);
+                                 230, 312, 90, 30, IDC_BTN_CANCEL);
     (void)btnOk; (void)btnCancel;
 
     EnableWindow(owner, FALSE);

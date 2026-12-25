@@ -8,6 +8,7 @@ struct Settings {
     bool sound = true;
     bool autostart = false;
     bool fix_typos = true;
+    bool overlay = true;
     Hotkey hotkeyConvert = defaultHotkeyConvert();
     Hotkey hotkeyUndo = defaultHotkeyUndo();
 };

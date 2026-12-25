@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Single source of truth for the application version (X.XXX).
-set(KS_VERSION "1.006")
+set(KS_VERSION "1.007")
 string(REPLACE "." ";" _ks_version_parts "${KS_VERSION}")
 list(GET _ks_version_parts 0 _ks_ver_major)
 list(GET _ks_version_parts 1 _ks_ver_build)
@@ -41,6 +41,7 @@ set(KS_APP_SOURCES
     src/clipboard_safe.cpp
     src/ru_dictionary.cpp
     src/typo_corrector.cpp
+    src/overlay_ui.cpp
 )
 
 add_executable(Keyswitch WIN32 ${KS_APP_SOURCES} Keyswitch.rc)
@@ -81,6 +82,7 @@ add_executable(keyswitch_tests
     src/sound.cpp
     src/autostart.cpp
     src/clipboard_safe.cpp
+    src/overlay_ui.cpp
 )
 target_include_directories(keyswitch_tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(keyswitch_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX

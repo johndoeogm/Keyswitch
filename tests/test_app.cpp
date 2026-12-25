@@ -663,3 +663,49 @@ TEST(undo_retained_until_reset_or_new_correction) {
     CHECK(u.tail.empty());
 }
 
+TEST(overlay_notifications_for_corrections_and_skips) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = true;
+    s.fix_typos = true;
+    s.sound = false;
+    s.overlay = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    // Successful typo correction emits an overlay event.
+    AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
+    CHECK(AppTestAccess::deferredActive(app));
+    AppTestAccess::completeDeferred(app);
+    CHECK(hooks.overlays.size() == 1);
+    if (hooks.overlays.size() == 1) {
+        CHECK(hooks.overlays[0].kind == ActionKind::Typo);
+        CHECK_EQ_STR(hooks.overlays[0].original, L"функицю");
+        CHECK_EQ_STR(hooks.overlays[0].corrected, L"функцию");
+        CHECK(!hooks.overlays[0].undo);
+        CHECK(!hooks.overlays[0].skipped);
+    }
+
+    // Uncorrectable Russian typo (unknown word, no unique fix) emits a skip notice.
+    AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.overlays.size() == 2);
+    if (hooks.overlays.size() == 2) {
+        CHECK(hooks.overlays[1].kind == ActionKind::Typo);
+        CHECK_EQ_STR(hooks.overlays[1].original, L"нуовую");
+        CHECK(hooks.overlays[1].skipped);
+    }
+
+    // Undo emits an overlay event.
+    AppTestAccess::handleUndo(app);
+    CHECK(hooks.overlays.size() == 3);
+    if (hooks.overlays.size() == 3) {
+        CHECK(hooks.overlays[2].undo);
+        CHECK(!hooks.overlays[2].skipped);
+        CHECK_EQ_STR(hooks.overlays[2].original, L"функцию");
+        CHECK_EQ_STR(hooks.overlays[2].corrected, L"функицю");
+    }
+}
