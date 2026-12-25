@@ -269,6 +269,8 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                 HookEvent ev;
                 ev.kind = HookEvent::Kind::ControlBoundary;
                 ev.word = buffer_->word();
+                ev.previousWord = buffer_->lastWord();
+                ev.previousSeparator = buffer_->lastSeparator();
                 ev.separatorVk = vk;
                 buffer_->reset();
                 push(std::move(ev));
@@ -279,18 +281,22 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
         }
         if (classifyBoundary(ch)) {
             if (buffer_) {
+                HookEvent ev;
+                ev.kind = HookEvent::Kind::PrintableBoundary;
+                ev.separatorChar = ch;
+                ev.previousWord = buffer_->lastWord();
+                ev.previousSeparator = buffer_->lastSeparator();
                 if (!buffer_->empty()) {
-                    HookEvent ev;
-                    ev.kind = HookEvent::Kind::PrintableBoundary;
                     ev.word = buffer_->word();
-                    ev.separatorChar = ch;
                     buffer_->commitBoundary(ch);
-                    push(std::move(ev));
                 } else {
-                    // A second separator moves the caret away from the last
-                    // remembered token.
+                    // A separator with no current word (for example a second
+                    // space): still notify the UI so a pending final-letter
+                    // insertion can be resolved, then forget the last token.
+                    ev.wordlessBoundary = true;
                     buffer_->commitBoundary(0);
                 }
+                push(std::move(ev));
             }
             // Separator itself passes through untouched.
             return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),

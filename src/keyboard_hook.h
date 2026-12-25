@@ -15,6 +15,9 @@ struct HookEvent {
     std::wstring word;          // word snapshot at boundary
     wchar_t separatorChar = 0;  // for printable boundary (space/punctuation)
     unsigned separatorVk = 0;   // for swallowed Enter/Tab boundary
+    std::wstring previousWord;  // word remembered before the current one
+    wchar_t previousSeparator = 0; // separator after previousWord
+    bool wordlessBoundary = false; // separator with no word being typed
 };
 
 // Low-level keyboard + mouse hooks. Only the installing (UI) thread touches

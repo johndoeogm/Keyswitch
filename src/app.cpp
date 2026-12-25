@@ -16,6 +16,7 @@
 #include "sound.h"
 #include "tray_ui.h"
 #include "typo_corrector.h"
+#include "unicode_case.h"
 
 namespace {
 constexpr int ID_HOTKEY_CONVERT = 1;
@@ -75,6 +76,47 @@ bool hasConvertibleLayoutSymbol(const std::wstring& text) {
     }
     return false;
 }
+
+std::wstring lowerCopy(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& c : out) c = uc::toLower(c);
+    return out;
+}
+
+std::wstring upperCopy(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& c : out) c = uc::toUpper(c);
+    return out;
+}
+
+std::wstring applyWordCase(const std::wstring& original,
+                           const std::wstring& candidateLower) {
+    bool allUpper = true;
+    bool allLower = true;
+    for (wchar_t c : original) {
+        if (!uc::isUpper(c)) allUpper = false;
+        if (!uc::isLower(c)) allLower = false;
+    }
+    if (allUpper) return upperCopy(candidateLower);
+    if (allLower) return candidateLower;
+    if (!original.empty() && uc::isUpper(original[0])) {
+        std::wstring out = candidateLower;
+        if (!out.empty()) out[0] = uc::toUpper(out[0]);
+        return out;
+    }
+    return candidateLower;
+}
+
+bool hasFinalInsertionCandidate(const std::wstring& word) {
+    if (!typo::isRussianWordToken(word)) return false;
+    std::wstring lower = lowerCopy(word);
+    if (ru_dictionary::contains(lower)) return false;
+    static const wchar_t kLetters[] = L"абвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+    for (const wchar_t* p = kLetters; *p; ++p) {
+        if (ru_dictionary::contains(lower + *p)) return true;
+    }
+    return false;
+}
 } // namespace
 
 int App::run(HINSTANCE hInst) {
@@ -101,7 +143,9 @@ int App::run(HINSTANCE hInst) {
 
     detector::warmUp();
     ru_dictionary::init(hInst);
-    hook_.setEnabled(settings_.enabled || settings_.fix_typos);
+    // The hook also feeds manual conversion/undo, so keep it active even when
+    // both automatic features are disabled.
+    hook_.setEnabled(true);
     if (!hook_.install(hwnd_, WM_APP_KEY_EVENT, &buffer_,
                        [this]() { undo_.valid = false; })) {
         // Without a hook auto-switching cannot work; the watchdog will retry,
@@ -139,6 +183,7 @@ void App::cleanup() {
         hwnd_ = nullptr;
     }
     deferred_ = DeferredBoundary{};
+    pendingInsertion_ = PendingFinalInsertion{};
     buffer_.reset();
     undo_ = UndoSnapshot{};
 }
@@ -360,14 +405,178 @@ void App::processHookEvents() {
 
 void App::processHookEvent(const HookEvent& ev) {
     if (ev.kind == HookEvent::Kind::Reset) {
+        pendingInsertion_ = PendingFinalInsertion{};
         undo_.valid = false;
         return;
     }
     if (ev.kind == HookEvent::Kind::UndoHotkey) {
+        pendingInsertion_ = PendingFinalInsertion{};
         if (isCtrlPauseHotkey(settings_.hotkeyUndo)) handleUndo();
         return;
     }
     HWND fg = foregroundWindow();
+
+    auto correctedSecondWord = [&](const std::wstring& w) -> std::wstring {
+        if (!settings_.fix_typos || !typo::isRussianWordToken(w)) return w;
+        typo::Correction c = typo::correctWord(w);
+        return c.changed ? c.replacement : w;
+    };
+
+    // Resolves the first word of a pending final-letter insertion. Unambiguous
+    // corrections come from the stored plan; if the word alone is ambiguous
+    // (for example "первы" -> первые/первый/первым/первых), only the next
+    // word's first letter may disambiguate it.
+    auto correctedPendingFirst = [&](const PendingFinalInsertion& pending,
+                                     const std::wstring& next) -> std::wstring {
+        if (!pending.correctedWord.empty()) return pending.correctedWord;
+        std::wstring lower = lowerCopy(pending.originalWord);
+        std::wstring unique;
+        int matches = 0;
+        wchar_t nextFirst = next.empty() ? 0 : uc::toLower(next[0]);
+        bool matchesNextFirst = false;
+        wchar_t nextFirstLetter = 0;
+        static const wchar_t kLetters[] = L"абвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+        for (const wchar_t* p = kLetters; *p; ++p) {
+            std::wstring cand = lower + *p;
+            if (!ru_dictionary::contains(cand)) continue;
+            ++matches;
+            unique = cand;
+            if (nextFirst && *p == nextFirst) {
+                matchesNextFirst = true;
+                nextFirstLetter = *p;
+            }
+        }
+        std::wstring chosen;
+        if (matches == 1)
+            chosen = unique;
+        else if (matches > 1 && matchesNextFirst)
+            chosen = lower + nextFirstLetter;
+        if (chosen.empty()) return pending.originalWord;
+        return applyWordCase(pending.originalWord, chosen);
+    };
+
+    if (ev.kind == HookEvent::Kind::ControlBoundary) {
+        if (pendingInsertion_.active) {
+            bool match = pendingInsertion_.foreground == fg &&
+                         !ev.word.empty() &&
+                         ev.previousWord == pendingInsertion_.originalWord &&
+                         ev.previousSeparator == L' ';
+            if (match) {
+                PendingFinalInsertion pending = pendingInsertion_;
+                std::wstring original =
+                    pending.originalWord + L' ' + ev.word;
+                std::wstring outPrev, outNext;
+                std::wstring replaced;
+                if (typo::correctSplitPair(pending.originalWord, L' ',
+                                           ev.word, outPrev, outNext))
+                    replaced = outPrev + L' ' + outNext;
+                else
+                    replaced = correctedPendingFirst(pending, ev.word) + L' ' +
+                               correctedSecondWord(ev.word);
+                pendingInsertion_ = PendingFinalInsertion{};
+                if (replaced == original) {
+                    sendKey(ev.separatorVk);
+                    undo_.valid = false;
+                    return;
+                }
+                bool ok = sendReplacement(original.size(), replaced, 0,
+                                          ev.separatorVk);
+                if (!ok) {
+                    sendKey(ev.separatorVk);
+                    undo_.valid = false;
+                    return;
+                }
+                undo_.valid = false; // caret moved to a new line/tab stop
+                if (settings_.sound) playFeedback();
+                return;
+            }
+            pendingInsertion_ = PendingFinalInsertion{};
+        }
+    }
+
+    if (ev.kind == HookEvent::Kind::PrintableBoundary) {
+        if (pendingInsertion_.active) {
+            bool match = pendingInsertion_.foreground == fg &&
+                         ev.previousWord == pendingInsertion_.originalWord &&
+                         ev.previousSeparator == L' ';
+            if (!match) {
+                pendingInsertion_ = PendingFinalInsertion{};
+            } else if (ev.word.empty()) {
+                // A second separator/punctuation after the pending word.
+                PendingFinalInsertion pending = pendingInsertion_;
+                pendingInsertion_ = PendingFinalInsertion{};
+                std::wstring correctedFirst =
+                    correctedPendingFirst(pending, std::wstring());
+                if (correctedFirst == pending.originalWord) {
+                    undo_.valid = false;
+                    return;
+                }
+                std::wstring original =
+                    pending.originalWord + L' ' + ev.separatorChar;
+                std::wstring replaced =
+                    correctedFirst + L' ' + ev.separatorChar;
+                deferred_ = DeferredBoundary{};
+                deferred_.active = true;
+                deferred_.foreground = fg;
+                deferred_.plan.kind = ActionKind::Typo;
+                deferred_.plan.replacement = replaced;
+                deferred_.custom = true;
+                deferred_.customBackspaces = original.size();
+                deferred_.customText = replaced;
+                deferred_.customTrailingChar = 0;
+                deferred_.undoOriginal = original;
+                deferred_.undoReplaced = replaced;
+                deferred_.undoOriginalTrailing = 0;
+                deferred_.undoReplacedTrailing = 0;
+                deferred_.lastWordAfter = correctedFirst;
+                deferred_.lastSeparatorAfter = ev.separatorChar;
+                armDeferredTimer();
+                return;
+            } else {
+                PendingFinalInsertion pending = pendingInsertion_;
+                pendingInsertion_ = PendingFinalInsertion{};
+                std::wstring original = pending.originalWord + L' ' + ev.word;
+                std::wstring outPrev, outNext;
+                std::wstring replaced;
+                std::wstring lastWord;
+                if (typo::correctSplitPair(pending.originalWord, L' ',
+                                           ev.word, outPrev, outNext)) {
+                    replaced = outPrev + L' ' + outNext;
+                    lastWord = outNext;
+                } else {
+                    lastWord = correctedSecondWord(ev.word);
+                    replaced = correctedPendingFirst(pending, ev.word) + L' ' +
+                               lastWord;
+                }
+                if (replaced == original) {
+                    undo_.valid = false;
+                    return;
+                }
+                deferred_ = DeferredBoundary{};
+                deferred_.active = true;
+                deferred_.foreground = fg;
+                deferred_.plan.kind = ActionKind::Typo;
+                deferred_.plan.replacement = replaced;
+                deferred_.custom = true;
+                deferred_.customBackspaces = original.size() + 1;
+                deferred_.customText = replaced;
+                deferred_.customTrailingChar = ev.separatorChar;
+                deferred_.undoOriginal = original;
+                deferred_.undoReplaced = replaced;
+                deferred_.undoOriginalTrailing = ev.separatorChar;
+                deferred_.undoReplacedTrailing = ev.separatorChar;
+                deferred_.lastWordAfter = lastWord;
+                deferred_.lastSeparatorAfter = ev.separatorChar;
+                armDeferredTimer();
+                return;
+            }
+        }
+        if (ev.word.empty()) {
+            undo_.valid = false;
+            return;
+        }
+    }
+
     bool autoEnabled = settings_.enabled || settings_.fix_typos;
     bool allowed = autoEnabled && isAllowedForeground(fg) &&
                    rules::isSafeForAutoSwitch(ev.word);
@@ -400,10 +609,35 @@ void App::processHookEvent(const HookEvent& ev) {
     // application. Give it a moment to process the key, then replace both the
     // word and the separator — without blocking the message loop, so hook
     // callbacks keep being serviced during the delay.
+    if (!plan.act && settings_.fix_typos && ev.separatorChar == L' ' &&
+        hasFinalInsertionCandidate(ev.word)) {
+        // Ambiguous final letter ("первы" fits первые/первый/первым/первых):
+        // do not guess yet, wait for the next word to resolve or drop it.
+        pendingInsertion_.active = true;
+        pendingInsertion_.originalWord = ev.word;
+        pendingInsertion_.correctedWord.clear();
+        pendingInsertion_.separator = L' ';
+        pendingInsertion_.foreground = fg;
+        undo_.valid = false;
+        return;
+    }
     if (!plan.act) {
         undo_.valid = false;
         return;
     }
+    if (plan.kind == ActionKind::Typo && plan.insertsAtEnd &&
+        ev.separatorChar == L' ') {
+        // The missing letter may belong to the next word ("первы йраз").
+        // Keep the correction pending until the next boundary resolves it.
+        pendingInsertion_.active = true;
+        pendingInsertion_.originalWord = ev.word;
+        pendingInsertion_.correctedWord = plan.replacement;
+        pendingInsertion_.separator = L' ';
+        pendingInsertion_.foreground = fg;
+        undo_.valid = false;
+        return;
+    }
+    deferred_ = DeferredBoundary{};
     deferred_.active = true;
     deferred_.ev = ev;
     deferred_.plan = std::move(plan);
@@ -413,10 +647,37 @@ void App::processHookEvent(const HookEvent& ev) {
 
 void App::completeDeferredBoundary() {
     if (!deferred_.active) return;
-    HookEvent ev = std::move(deferred_.ev);
-    ActionPlan plan = std::move(deferred_.plan);
-    HWND fg = deferred_.foreground;
+    DeferredBoundary d = std::move(deferred_);
     deferred_ = DeferredBoundary{};
+    HWND fg = d.foreground;
+
+    if (d.custom) {
+        bool ok = sendReplacement(d.customBackspaces, d.customText,
+                                  d.customTrailingChar, 0);
+        if (!ok) {
+            undo_.valid = false;
+            processHookEvents();
+            return;
+        }
+        buffer_.setLastWord(d.lastWordAfter);
+        buffer_.setLastSeparator(d.lastSeparatorAfter);
+        UndoSnapshot snap;
+        snap.valid = true;
+        snap.original = d.undoOriginal;
+        snap.replaced = d.undoReplaced;
+        snap.layoutBefore = nullptr;
+        snap.layoutAfter = nullptr;
+        snap.originalTrailing = d.undoOriginalTrailing;
+        snap.replacedTrailing = d.undoReplacedTrailing;
+        snap.foreground = fg;
+        undo_ = snap;
+        if (settings_.sound) playFeedback();
+        processHookEvents();
+        return;
+    }
+
+    HookEvent ev = std::move(d.ev);
+    ActionPlan plan = std::move(d.plan);
 
     wchar_t outSep = ev.separatorChar;
     if (plan.layoutSwitch)
@@ -439,7 +700,7 @@ void App::completeDeferredBoundary() {
     snap.valid = true;
     snap.original = ev.word;
     snap.replaced = plan.replacement;
-    snap.layoutBefore = plan.before;
+    snap.layoutBefore = plan.layoutSwitch ? plan.before : nullptr;
     snap.layoutAfter = plan.layoutSwitch ? plan.after : nullptr;
     snap.originalTrailing = ev.separatorChar;
     snap.replacedTrailing = outSep;
@@ -460,6 +721,7 @@ void App::maintainHook() {
 }
 
 void App::handleManualConvert() {
+    pendingInsertion_ = PendingFinalInsertion{};
     HWND fg = GetForegroundWindow();
     if (!isAllowedForeground(fg)) return;
     waitForHotkeyReleased(settings_.hotkeyConvert.vk);
@@ -597,8 +859,9 @@ bool App::handleManualConvertSelection(HWND fg) {
 }
 
 void App::handleUndo() {
+    pendingInsertion_ = PendingFinalInsertion{};
     if (!undo_.valid) return;
-    HWND fg = GetForegroundWindow();
+    HWND fg = foregroundWindow();
     if (fg != undo_.foreground) {
         undo_.valid = false;
         return;
@@ -609,22 +872,25 @@ void App::handleUndo() {
         // modifiers are released inside the same input batch, so Ctrl does not
         // need to be physically released before undo starts.
         size_t shown = snap.replaced.size() + (snap.replacedTrailing != 0 ? 1 : 0);
-        if (!injector::sendReplacement(shown, snap.original,
-                                       snap.originalTrailing, 0, true))
+        if (!sendReplacement(shown, snap.original,
+                             snap.originalTrailing, 0, true))
             return;
-        if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+        if (snap.layoutBefore) switchLayout(snap.layoutBefore);
         snap.undone = true;
     } else {
         // Second press: redo the conversion.
         size_t shown = snap.original.size() + (snap.originalTrailing != 0 ? 1 : 0);
-        if (!injector::sendReplacement(shown, snap.replaced,
-                                       snap.replacedTrailing, 0, true))
+        if (!sendReplacement(shown, snap.replaced,
+                             snap.replacedTrailing, 0, true))
             return;
-        if (snap.layoutAfter) layout_switcher::switchToHKL(snap.layoutAfter);
-        else if (snap.layoutBefore) layout_switcher::switchToHKL(snap.layoutBefore);
+        if (snap.layoutAfter) switchLayout(snap.layoutAfter);
+        else if (snap.layoutBefore) switchLayout(snap.layoutBefore);
         snap.undone = false;
     }
-    if (settings_.sound) sound::play();
+    // The editor text changed behind the buffer's back; forget the stale last
+    // word so manual conversion cannot act on text that is no longer there.
+    buffer_.reset();
+    if (settings_.sound) playFeedback();
 }
 
 void App::handleTrayCommand(int cmd) {
@@ -700,7 +966,14 @@ void App::applySettings(const Settings& next) {
                           (s.hotkeyUndo != settings_.hotkeyUndo) ||
                           !hotkeysRegistered_;
     settings_ = s;
-    hook_.setEnabled(settings_.enabled || settings_.fix_typos);
+    if (!settings_.fix_typos) {
+        pendingInsertion_ = PendingFinalInsertion{};
+        if (deferred_.active && deferred_.plan.kind == ActionKind::Typo) {
+            deferred_ = DeferredBoundary{};
+            if (hwnd_) KillTimer(hwnd_, kTimerDeferred);
+        }
+    }
+    hook_.setEnabled(true); // manual conversion/undo also rely on the hook
     if (!settings_.enabled && !settings_.fix_typos) buffer_.reset();
     if (!settingsOpen_ && hotkeysChanged) registerAllHotkeys(false);
     if (!saveSettingsFile(settingsFilePath(), settings_) && !saveWarned_) {

@@ -106,8 +106,28 @@ private:
         HookEvent ev;
         ActionPlan plan;
         HWND foreground = nullptr;
+        // Explicit fragment replacement used for pending final insertions and
+        // split-pair corrections ("первы йраз" -> "первый раз").
+        bool custom = false;
+        size_t customBackspaces = 0;
+        std::wstring customText;
+        wchar_t customTrailingChar = 0;
+        std::wstring undoOriginal;
+        std::wstring undoReplaced;
+        wchar_t undoOriginalTrailing = 0;
+        wchar_t undoReplacedTrailing = 0;
+        std::wstring lastWordAfter;
+        wchar_t lastSeparatorAfter = 0;
     };
     DeferredBoundary deferred_;
+    struct PendingFinalInsertion {
+        bool active = false;
+        std::wstring originalWord;
+        std::wstring correctedWord;
+        wchar_t separator = L' ';
+        HWND foreground = nullptr;
+    };
+    PendingFinalInsertion pendingInsertion_;
     AppTestHooks* testHooks_ = nullptr;
     bool hotkeysRegistered_ = false;
     bool hotkeyConvertOk_ = false;
