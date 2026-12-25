@@ -258,7 +258,8 @@ TEST(boundary_typo_printable_deferred_and_completed) {
     }
     CHECK(hooks.layoutSwitches.empty());
     CHECK(hooks.keys.empty());
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
     CHECK(AppTestAccess::buffer(app).word().empty());
     CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"новую");
     CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
@@ -304,7 +305,8 @@ TEST(boundary_typo_works_when_layout_auto_disabled) {
         CHECK(inj.trailingVk == 0);
     }
     CHECK(hooks.layoutSwitches.empty());
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
 
     const UndoSnapshot& u = AppTestAccess::undo(app);
     CHECK(u.valid);
@@ -346,7 +348,8 @@ TEST(boundary_typo_control_and_disabled_behavior) {
         }
         CHECK(hooks.keys.empty());
         CHECK(hooks.layoutSwitches.empty());
-        CHECK(hooks.sounds == 1);
+        CHECK(hooks.typoSounds == 1);
+        CHECK(hooks.sounds == 0);
         CHECK(!AppTestAccess::undo(app).valid);
     }
 
@@ -430,6 +433,7 @@ TEST(boundary_layout_action_switches_layout_and_records_undo) {
     }
     CHECK(hooks.layoutSwitches.size() == 1);
     CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 0);
 
     const UndoSnapshot& u = AppTestAccess::undo(app);
     CHECK(u.valid);
@@ -489,7 +493,8 @@ TEST(pending_final_insertion_defers_until_next_word_and_undoes_phrase) {
         CHECK(inj.trailingVk == 0);
     }
     CHECK(hooks.layoutSwitches.empty());
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
     CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"раз");
     CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
 
@@ -559,7 +564,8 @@ TEST(pending_final_insertion_keeps_valid_second_word) {
         CHECK_EQ_STR(inj.text, L"первый йод");
         CHECK(inj.trailingChar == L' ');
     }
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
     CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"йод");
     const UndoSnapshot& u = AppTestAccess::undo(app);
     CHECK(u.valid);
@@ -599,7 +605,8 @@ TEST(pending_final_insertion_wordless_boundary) {
         CHECK_EQ_STR(inj.text, L"кинотеатр  ");
         CHECK(inj.trailingChar == 0);
     }
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
     CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"кинотеатр");
     CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
     const UndoSnapshot& u = AppTestAccess::undo(app);
@@ -667,7 +674,8 @@ TEST(pending_final_insertion_control_boundary) {
         CHECK(inj.trailingVk == VK_RETURN);
     }
     CHECK(hooks.keys.empty());
-    CHECK(hooks.sounds == 1);
+    CHECK(hooks.typoSounds == 1);
+    CHECK(hooks.sounds == 0);
     CHECK(!AppTestAccess::undo(app).valid);
 }
 

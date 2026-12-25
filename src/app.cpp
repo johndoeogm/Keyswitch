@@ -320,6 +320,14 @@ void App::playFeedback() {
     sound::play();
 }
 
+void App::playTypoFeedback() {
+    if (testHooks_) {
+        ++testHooks_->typoSounds;
+        return;
+    }
+    sound::playTypo();
+}
+
 void App::armDeferredTimer() {
     if (testHooks_) {
         ++testHooks_->deferredTimers;
@@ -487,7 +495,7 @@ void App::processHookEvent(const HookEvent& ev) {
                     return;
                 }
                 undo_.valid = false; // caret moved to a new line/tab stop
-                if (settings_.sound) playFeedback();
+                if (settings_.sound) playTypoFeedback();
                 return;
             }
             pendingInsertion_ = PendingFinalInsertion{};
@@ -601,7 +609,12 @@ void App::processHookEvent(const HookEvent& ev) {
         if (plan.layoutSwitch && plan.after)
             switchLayout(plan.after);
         undo_.valid = false; // caret moved to a new line/tab stop
-        if (settings_.sound) playFeedback();
+        if (settings_.sound) {
+            if (plan.kind == ActionKind::Typo)
+                playTypoFeedback();
+            else
+                playFeedback();
+        }
         return;
     }
 
@@ -671,7 +684,7 @@ void App::completeDeferredBoundary() {
         snap.replacedTrailing = d.undoReplacedTrailing;
         snap.foreground = fg;
         undo_ = snap;
-        if (settings_.sound) playFeedback();
+        if (settings_.sound) playTypoFeedback();
         processHookEvents();
         return;
     }
@@ -706,7 +719,12 @@ void App::completeDeferredBoundary() {
     snap.replacedTrailing = outSep;
     snap.foreground = fg;
     undo_ = snap;
-    if (settings_.sound) playFeedback();
+    if (settings_.sound) {
+        if (plan.kind == ActionKind::Typo)
+            playTypoFeedback();
+        else
+            playFeedback();
+    }
     processHookEvents();
 }
 

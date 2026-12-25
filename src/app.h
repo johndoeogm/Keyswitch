@@ -47,6 +47,7 @@ struct AppTestHooks {
     std::vector<unsigned> keys;
     std::vector<HKL> layoutSwitches;
     int sounds = 0;
+    int typoSounds = 0;
     int deferredTimers = 0;
 };
 
@@ -84,6 +85,7 @@ private:
     bool sendKey(unsigned vk);
     void switchLayout(HKL hkl);
     void playFeedback();
+    void playTypoFeedback();
     void armDeferredTimer();
 
     void handleTrayCommand(int cmd);
