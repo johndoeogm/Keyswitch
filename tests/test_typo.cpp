@@ -25,13 +25,6 @@ typo::Lookup realDictionaryLookup() {
     return [](const std::wstring& w) { return ru_dictionary::contains(w); };
 }
 
-std::set<std::wstring> sampleWords() {
-    return {
-        L"новую", L"функцию", L"первой", L"вселенной", L"смешанный",
-        L"через", L"первый", L"раз", L"все", L"это", L"привет",
-    };
-}
-
 typo::Lookup setLookup(std::set<std::wstring> words) {
     return [words = std::move(words)](const std::wstring& w) {
         return words.count(w) != 0;
@@ -94,6 +87,7 @@ TEST(ru_words_file_format_and_control_words) {
         "новую", "функцию", "первой", "вселенную", "вселенной",
         "смешанный", "через", "первый", "раз", "йод",
         "привет", "слово", "это", "как", "что", "все",
+        "исправляет", "исправляется", "справляется",
     };
     for (const char* w : required) {
         if (!set.count(w)) {
@@ -146,14 +140,7 @@ TEST(ru_dictionary_load_and_lookup) {
 TEST(typo_corrector_required_examples) {
     typo::Lookup dict = realDictionaryLookup();
 
-    typo::Correction c = typo::correctWord(L"нуовую", dict);
-    CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"новую");
-    // "нуовую" has an extra "у" (6 letters -> 5), so this is a deletion.
-    CHECK(c.kind == typo::Kind::Delete);
-    CHECK(!c.insertsAtEnd);
-
-    c = typo::correctWord(L"функицю", dict);
+    typo::Correction c = typo::correctWord(L"функицю", dict);
     CHECK(c.changed);
     CHECK_EQ_STR(c.replacement, L"функцию");
     CHECK(c.kind == typo::Kind::Transpose);
@@ -161,21 +148,84 @@ TEST(typo_corrector_required_examples) {
     c = typo::correctWord(L"первйо", dict);
     CHECK(c.changed);
     CHECK_EQ_STR(c.replacement, L"первой");
+    CHECK(c.kind == typo::Kind::Transpose);
 
     c = typo::correctWord(L"вслеенной", dict);
     CHECK(c.changed);
     CHECK_EQ_STR(c.replacement, L"вселенной");
+    CHECK(c.kind == typo::Kind::Transpose);
 
-    c = typo::correctWord(L"чререз", dict);
+    // The reported Russian typo regressions.
+    c = typo::correctWord(L"испарвляет", dict);
     CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"через");
-    CHECK(c.kind == typo::Kind::Delete);
+    CHECK_EQ_STR(c.replacement, L"исправляет");
+    CHECK(c.kind == typo::Kind::Transpose);
 
+    // Doubling a missing consonant is the only allowed insertion.
     c = typo::correctWord(L"смешаный", dict);
     CHECK(c.changed);
     CHECK_EQ_STR(c.replacement, L"смешанный");
-    CHECK(c.kind == typo::Kind::Insert);
-    CHECK(!c.insertsAtEnd);
+    CHECK(c.kind == typo::Kind::InsertDouble);
+
+    // Words that would need any other insertion or deletion are kept
+    // unchanged (vowel/sign doubling and non-adjacent insertion are forbidden).
+    const wchar_t* lengthChanging[] = {
+        L"пуш", L"нуовую", L"чререз", L"приве", L"кинотеат",
+    };
+    for (const wchar_t* w : lengthChanging) {
+        c = typo::correctWord(w, dict);
+        if (c.changed) {
+            std::cerr << "  forbidden length change for input\n";
+            CHECK(false);
+        }
+    }
+
+    // Correctly spelled dictionary words, including the reported ones, stay.
+    const wchar_t* valid[] = {
+        L"исправляет", L"исправляется", L"справляется", L"пунш",
+    };
+    for (const wchar_t* w : valid) {
+        c = typo::correctWord(w, dict);
+        if (c.changed) {
+            std::cerr << "  changed dictionary word\n";
+            CHECK(false);
+        }
+    }
+}
+
+TEST(typo_corrector_strict_length_examples) {
+    // Only same-length transpositions and consonant doubling are allowed.
+    typo::Lookup dict = setLookup({L"новую", L"через", L"смешанный"});
+    CHECK(!typo::correctWord(L"нуовую", dict).changed);
+    CHECK(!typo::correctWord(L"чререз", dict).changed);
+    typo::Correction c = typo::correctWord(L"смешаный", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"смешанный");
+    CHECK(c.kind == typo::Kind::InsertDouble);
+
+    // Vowel doubling is forbidden even when the doubled form is in the list.
+    typo::Lookup vowel = setLookup({L"ааб"});
+    CHECK(!typo::correctWord(L"аб", vowel).changed);
+
+    // A 3-letter word can only become another 3-letter word or gain a doubled
+    // consonant; non-adjacent insertion ("пуш" -> "пунш") stays forbidden.
+    typo::Lookup push = setLookup({L"пунш"});
+    CHECK(!typo::correctWord(L"пуш", push).changed);
+    typo::Lookup three = setLookup({L"кот"});
+    CHECK(!typo::correctWord(L"кошка", three).changed);
+}
+
+TEST(typo_corrector_double_consonant_case_restoration) {
+    typo::Lookup dict = realDictionaryLookup();
+    typo::Correction c = typo::correctWord(L"Смешаный", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"Смешанный");
+    CHECK(c.kind == typo::Kind::InsertDouble);
+
+    c = typo::correctWord(L"СМЕШАНЫЙ", dict);
+    CHECK(c.changed);
+    CHECK_EQ_STR(c.replacement, L"СМЕШАННЫЙ");
+    CHECK(c.kind == typo::Kind::InsertDouble);
 }
 
 TEST(typo_corrector_forbids_substitution_and_keeps_words) {
@@ -189,8 +239,8 @@ TEST(typo_corrector_forbids_substitution_and_keeps_words) {
     CHECK(c.forbiddenSubstitution);
 
     // An ambiguous allowed edit is not reported as a substitution skip.
-    typo::Lookup ambig = setLookup({L"аб", L"баб"});
-    c = typo::correctWord(L"абб", ambig);
+    typo::Lookup ambig = setLookup({L"бав", L"авб"});
+    c = typo::correctWord(L"абв", ambig);
     CHECK(!c.changed);
     CHECK(!c.forbiddenSubstitution);
 
@@ -209,17 +259,17 @@ TEST(typo_corrector_forbids_substitution_and_keeps_words) {
 TEST(typo_corrector_case_restoration) {
     typo::Lookup dict = realDictionaryLookup();
 
-    typo::Correction c = typo::correctWord(L"Нуовую", dict);
+    typo::Correction c = typo::correctWord(L"Функицю", dict);
     CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"Новую");
+    CHECK_EQ_STR(c.replacement, L"Функцию");
 
-    c = typo::correctWord(L"НУОВУЮ", dict);
+    c = typo::correctWord(L"ФУНКИЦЮ", dict);
     CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"НОВУЮ");
+    CHECK_EQ_STR(c.replacement, L"ФУНКЦИЮ");
 
-    c = typo::correctWord(L"НуОвую", dict);
+    c = typo::correctWord(L"ФунКицю", dict);
     CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"Новую");
+    CHECK_EQ_STR(c.replacement, L"Функцию");
 
     // Mixed-case dictionary word is protected.
     c = typo::correctWord(L"ВСе", dict);
@@ -227,9 +277,9 @@ TEST(typo_corrector_case_restoration) {
 }
 
 TEST(typo_corrector_ambiguity_and_filters) {
-    // Two different valid candidates: deletion "аб" and transposition "баб".
-    typo::Lookup ambig = setLookup({L"аб", L"баб"});
-    typo::Correction c = typo::correctWord(L"абб", ambig);
+    // Two different valid transposition candidates: "бав" and "авб".
+    typo::Lookup ambig = setLookup({L"бав", L"авб"});
+    typo::Correction c = typo::correctWord(L"абв", ambig);
     CHECK(!c.changed);
 
     // Non-Russian / mixed / digits / symbols / too short / too long.
@@ -247,63 +297,17 @@ TEST(typo_corrector_ambiguity_and_filters) {
             CHECK(false);
         }
     }
-    CHECK(typo::isRussianWordToken(L"нуовую"));
-    CHECK(typo::isRussianWordToken(L"Нуовую"));
+    CHECK(typo::isRussianWordToken(L"функицю"));
+    CHECK(typo::isRussianWordToken(L"Функицю"));
     CHECK(typo::isRussianWordToken(L"ёж"));
     CHECK(typo::isRussianWordToken(L"Ёж"));
 }
 
-TEST(typo_corrector_inserts_at_end) {
+TEST(typo_corrector_no_final_insertion) {
+    // A missing final letter is no longer inserted, even when the corrected
+    // word is in the dictionary.
     typo::Lookup dict = setLookup({L"привет"});
     typo::Correction c = typo::correctWord(L"приве", dict);
-    CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"привет");
-    CHECK(c.kind == typo::Kind::Insert);
-    CHECK(c.insertsAtEnd);
-
-    typo::Lookup dict2 = setLookup({L"смешанный"});
-    c = typo::correctWord(L"смешаный", dict2);
-    CHECK(c.changed);
-    CHECK_EQ_STR(c.replacement, L"смешанный");
-    CHECK(c.kind == typo::Kind::Insert);
-    CHECK(!c.insertsAtEnd);
-}
-
-TEST(typo_split_pair_basic) {
-    typo::Lookup dict = setLookup({L"первый", L"раз"});
-    std::wstring outPrev, outNext;
-    CHECK(typo::correctSplitPair(L"первы", L' ', L"йраз", outPrev, outNext, dict));
-    CHECK_EQ_STR(outPrev, L"первый");
-    CHECK_EQ_STR(outNext, L"раз");
-
-    // No second valid word: no transfer.
-    outPrev.clear();
-    outNext.clear();
-    CHECK(!typo::correctSplitPair(L"первы", L' ', L"йод", outPrev, outNext, dict));
-
-    // Case restoration: sentence case and all caps.
-    CHECK(typo::correctSplitPair(L"Первы", L' ', L"Йраз", outPrev, outNext, dict));
-    CHECK_EQ_STR(outPrev, L"Первый");
-    CHECK_EQ_STR(outNext, L"Раз");
-    CHECK(typo::correctSplitPair(L"ПЕРВЫ", L' ', L"ЙРАЗ", outPrev, outNext, dict));
-    CHECK_EQ_STR(outPrev, L"ПЕРВЫЙ");
-    CHECK_EQ_STR(outNext, L"РАЗ");
-
-    // Punctuation separator or too-short next word do not split.
-    CHECK(!typo::correctSplitPair(L"первы", L',', L"йраз", outPrev, outNext, dict));
-    CHECK(!typo::correctSplitPair(L"первы", L' ', L"я", outPrev, outNext, dict));
-    CHECK(!typo::correctSplitPair(L"", L' ', L"йраз", outPrev, outNext, dict));
-
-    // Meaningful pair of dictionary words is not touched.
-    typo::Lookup both = setLookup({L"все", L"это", L"всеэ", L"то"});
-    CHECK(!typo::correctSplitPair(L"все", L' ', L"это", outPrev, outNext, both));
-}
-
-TEST(typo_split_pair_with_real_dictionary) {
-    typo::Lookup dict = realDictionaryLookup();
-    std::wstring outPrev, outNext;
-    CHECK(typo::correctSplitPair(L"первы", L' ', L"йраз", outPrev, outNext, dict));
-    CHECK_EQ_STR(outPrev, L"первый");
-    CHECK_EQ_STR(outNext, L"раз");
-    CHECK(!typo::correctSplitPair(L"первы", L' ', L"йод", outPrev, outNext, dict));
+    CHECK(!c.changed);
+    CHECK(c.kind == typo::Kind::None);
 }

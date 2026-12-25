@@ -18,6 +18,18 @@ bool isRussianLetter(wchar_t c) {
            (c >= L'А' && c <= L'Я') || c == L'Ё';
 }
 
+bool isRussianConsonant(wchar_t c) {
+    switch (c) {
+        case L'б': case L'в': case L'г': case L'д': case L'ж': case L'з':
+        case L'й': case L'к': case L'л': case L'м': case L'н': case L'п':
+        case L'р': case L'с': case L'т': case L'ф': case L'х': case L'ц':
+        case L'ч': case L'ш': case L'щ':
+            return true;
+        default:
+            return false;
+    }
+}
+
 std::wstring lowerCopy(const std::wstring& s) {
     std::wstring out = s;
     for (wchar_t& c : out) c = uc::toLower(c);
@@ -61,7 +73,6 @@ std::wstring applyCase(const std::wstring& original, const std::wstring& candida
 
 struct Candidate {
     Kind kind = Kind::None;
-    bool insertsAtEnd = false;
 };
 
 Lookup defaultLookup() {
@@ -86,36 +97,27 @@ Correction correctWord(const std::wstring& word, const Lookup& lookup) {
 
     const size_t len = lower.size();
     std::unordered_map<std::wstring, Candidate> candidates;
-    auto addCandidate = [&](std::wstring cand, Kind kind, bool insertsAtEnd) {
-        auto [it, inserted] = candidates.emplace(std::move(cand), Candidate{kind, insertsAtEnd});
-        if (!inserted && kind == Kind::Insert && insertsAtEnd)
-            it->second.insertsAtEnd = true;
+    auto addCandidate = [&](std::wstring cand, Kind kind) {
+        candidates.emplace(std::move(cand), Candidate{kind});
     };
 
-    // 1. Transpose two adjacent letters.
+    // Allowed same-length edit: swap two adjacent letters.
     for (size_t i = 0; i + 1 < len; ++i) {
         if (lower[i] == lower[i + 1]) continue;
         std::wstring cand = lower;
         std::swap(cand[i], cand[i + 1]);
-        addCandidate(std::move(cand), Kind::Transpose, false);
+        addCandidate(std::move(cand), Kind::Transpose);
     }
 
-    // 2. Delete one letter (result remains at least 2 letters).
-    if (len > 2) {
-        for (size_t i = 0; i < len; ++i) {
-            std::wstring cand = lower;
-            cand.erase(i, 1);
-            addCandidate(std::move(cand), Kind::Delete, false);
-        }
-    }
-
-    // 3. Insert one Russian letter at any position (covers consonant doubling).
-    for (size_t pos = 0; pos <= len; ++pos) {
-        for (const wchar_t* p = kRussianLower; *p; ++p) {
-            std::wstring cand = lower;
-            cand.insert(cand.begin() + static_cast<std::ptrdiff_t>(pos), *p);
-            addCandidate(std::move(cand), Kind::Insert, pos == len);
-        }
+    // Allowed insertion only for a doubled consonant: duplicate a consonant
+    // that is already in the word ("смешаный" -> "смешанный"). Deletions,
+    // vowel/sign doubling and all other insertions are never generated.
+    for (size_t i = 0; i < len; ++i) {
+        const wchar_t c = lower[i];
+        if (!isRussianConsonant(c)) continue;
+        std::wstring cand = lower;
+        cand.insert(i, 1, c);
+        addCandidate(std::move(cand), Kind::InsertDouble);
     }
 
     // Keep only dictionary candidates; exactly one is required.
@@ -152,40 +154,12 @@ Correction correctWord(const std::wstring& word, const Lookup& lookup) {
 
     result.changed = true;
     result.kind = winner.kind;
-    result.insertsAtEnd = (winner.kind == Kind::Insert) && winner.insertsAtEnd;
     result.replacement = applyCase(word, winnerCand);
     return result;
 }
 
 Correction correctWord(const std::wstring& word) {
     return correctWord(word, defaultLookup());
-}
-
-bool correctSplitPair(const std::wstring& prev, wchar_t sep,
-                      const std::wstring& next,
-                      std::wstring& outPrev, std::wstring& outNext,
-                      const Lookup& lookup) {
-    if (sep != L' ') return false;
-    if (!isRussianWordToken(prev) || !isRussianWordToken(next)) return false;
-    if (next.size() < 2) return false;
-
-    std::wstring lowerPrev = lowerCopy(prev);
-    std::wstring lowerNext = lowerCopy(next);
-    if (lookup(lowerPrev) && lookup(lowerNext)) return false; // meaningful pair
-
-    std::wstring a = lowerPrev + lowerNext[0];
-    std::wstring b = lowerNext.substr(1);
-    if (!lookup(a) || !lookup(b)) return false;
-
-    outPrev = applyCase(prev, a);
-    outNext = applyCase(next, b);
-    return true;
-}
-
-bool correctSplitPair(const std::wstring& prev, wchar_t sep,
-                      const std::wstring& next,
-                      std::wstring& outPrev, std::wstring& outNext) {
-    return correctSplitPair(prev, sep, next, outPrev, outNext, defaultLookup());
 }
 
 } // namespace typo

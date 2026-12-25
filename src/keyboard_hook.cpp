@@ -63,7 +63,7 @@ bool KeyboardHook::popEvent(HookEvent& out) {
 
 void KeyboardHook::resetBufferWithUndoInvalidation() {
     if (buffer_) buffer_->reset();
-    if (activity_) activity_();
+    if (activity_) activity_(HookActivity{HookActivity::Kind::Reset, 0});
 }
 
 bool KeyboardHook::install(HWND notifyWnd, unsigned notifyMsg, InputBuffer* buffer,
@@ -227,7 +227,7 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
 
     if (vk == VK_BACK) {
         if (buffer_) buffer_->backspace();
-        if (activity_) activity_();
+        if (activity_) activity_(HookActivity{HookActivity::Kind::Backspace, 0});
         return CallNextHookEx(nullptr, nCode, static_cast<WPARAM>(wParam),
                               static_cast<LPARAM>(lParam));
     }
@@ -262,9 +262,13 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
     for (int i = 0; i < n; ++i) {
         wchar_t ch = buf[i];
         if (ch == L'\r' || ch == L'\n' || ch == L'\t') {
-            // Enter/Tab: control boundary. Swallow and let the UI thread
-            // decide (it re-injects the separator when no conversion happens).
-            // No detector work is allowed inside the low-level hook callback.
+            // Enter/Tab: control boundary. The caret may leave this line/tab
+            // stop, so the previous undo snapshot is no longer safely
+            // restorable (also cancels a pending deferred replacement).
+            if (activity_) activity_(HookActivity{HookActivity::Kind::Reset, 0});
+            // Swallow and let the UI thread decide (it re-injects the
+            // separator when no conversion happens). No detector work is
+            // allowed inside the low-level hook callback.
             if (buffer_ && !buffer_->empty()) {
                 HookEvent ev;
                 ev.kind = HookEvent::Kind::ControlBoundary;
@@ -280,6 +284,8 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                                   static_cast<LPARAM>(lParam));
         }
         if (classifyBoundary(ch)) {
+            if (activity_)
+                activity_(HookActivity{HookActivity::Kind::Char, ch});
             if (buffer_) {
                 HookEvent ev;
                 ev.kind = HookEvent::Kind::PrintableBoundary;
@@ -303,7 +309,8 @@ long long KeyboardHook::hookProc(int nCode, unsigned long long wParam, long long
                                   static_cast<LPARAM>(lParam));
         }
         if (isWordChar(ch)) {
-            if (activity_) activity_();
+            if (activity_)
+                activity_(HookActivity{HookActivity::Kind::Char, ch});
             if (buffer_) buffer_->append(ch);
         }
         // Other control characters are ignored.

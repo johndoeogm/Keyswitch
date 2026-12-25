@@ -20,12 +20,21 @@ struct HookEvent {
     bool wordlessBoundary = false; // separator with no word being typed
 };
 
+// Notification delivered to the owning app for ordinary typing/reset activity.
+// Character notifications cover actual characters typed by the user (including
+// printable boundaries), never our own injected events.
+struct HookActivity {
+    enum class Kind { Char, Backspace, Reset };
+    Kind kind = Kind::Reset;
+    wchar_t ch = 0;
+};
+
 // Low-level keyboard + mouse hooks. Only the installing (UI) thread touches
 // its state (low-level hook callbacks are delivered through that thread's
 // message loop).
 class KeyboardHook {
 public:
-    using Activity = std::function<void()>;
+    using Activity = std::function<void(const HookActivity&)>;
 
     bool install(HWND notifyWnd, unsigned notifyMsg, InputBuffer* buffer,
                  Activity activity);

@@ -27,6 +27,10 @@ struct UndoSnapshot {
     HKL layoutAfter = nullptr;
     wchar_t originalTrailing = 0;
     wchar_t replacedTrailing = 0;
+    // Printable characters typed by the user after the replaced text (kept in
+    // RAM only) so undo/redo can restore the corrected word without losing
+    // text typed after it.
+    std::wstring tail;
     HWND foreground = nullptr;
 };
 
@@ -58,7 +62,6 @@ public:
         bool act = false;
         ActionKind kind = ActionKind::None;
         bool layoutSwitch = false;
-        bool insertsAtEnd = false;
         bool typoSkipped = false;
         std::wstring replacement;
         HKL before = nullptr;
@@ -76,6 +79,8 @@ private:
 
     void processHookEvents();
     void processHookEvent(const HookEvent& ev);
+    void onHookActivity(const HookActivity& activity);
+    void invalidateUndo();
     void completeDeferredBoundary();
     void maintainHook();
     ActionPlan decideAction(const std::wstring& word, HWND fg);
@@ -108,31 +113,15 @@ private:
     UndoSnapshot undo_;
     struct DeferredBoundary {
         bool active = false;
+        bool cancelled = false;
         HookEvent ev;
         ActionPlan plan;
         HWND foreground = nullptr;
-        // Explicit fragment replacement used for pending final insertions and
-        // split-pair corrections ("первы йраз" -> "первый раз").
-        bool custom = false;
-        size_t customBackspaces = 0;
-        std::wstring customText;
-        wchar_t customTrailingChar = 0;
-        std::wstring undoOriginal;
-        std::wstring undoReplaced;
-        wchar_t undoOriginalTrailing = 0;
-        wchar_t undoReplacedTrailing = 0;
-        std::wstring lastWordAfter;
-        wchar_t lastSeparatorAfter = 0;
+        // Characters typed after the boundary while the replacement timer is
+        // pending (kept in RAM only).
+        std::wstring typedAfter;
     };
     DeferredBoundary deferred_;
-    struct PendingFinalInsertion {
-        bool active = false;
-        std::wstring originalWord;
-        std::wstring correctedWord;
-        wchar_t separator = L' ';
-        HWND foreground = nullptr;
-    };
-    PendingFinalInsertion pendingInsertion_;
     AppTestHooks* testHooks_ = nullptr;
     bool hotkeysRegistered_ = false;
     bool hotkeyConvertOk_ = false;

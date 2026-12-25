@@ -1,4 +1,4 @@
-﻿#include "test_util.h"
+#include "test_util.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -33,14 +33,10 @@ struct AppTestAccess {
     static void setUndoValid(App& app, bool valid) { app.undo_.valid = valid; }
     static const UndoSnapshot& undo(const App& app) { return app.undo_; }
     static const InputBuffer& buffer(const App& app) { return app.buffer_; }
-    static bool pendingActive(const App& app) { return app.pendingInsertion_.active; }
-    static const std::wstring& pendingOriginal(const App& app) {
-        return app.pendingInsertion_.originalWord;
-    }
-    static const std::wstring& pendingCorrected(const App& app) {
-        return app.pendingInsertion_.correctedWord;
-    }
     static void handleUndo(App& app) { app.handleUndo(); }
+    static void activity(App& app, const HookActivity& a) {
+        app.onHookActivity(a);
+    }
 };
 
 namespace {
@@ -67,24 +63,6 @@ HookEvent printableBoundary(const wchar_t* word, wchar_t sep) {
     return ev;
 }
 
-HookEvent printableBoundaryAfter(const wchar_t* word, wchar_t sep,
-                                 const wchar_t* previousWord,
-                                 wchar_t previousSeparator) {
-    HookEvent ev = printableBoundary(word, sep);
-    ev.previousWord = previousWord;
-    ev.previousSeparator = previousSeparator;
-    return ev;
-}
-
-HookEvent wordlessBoundary(const wchar_t* previousWord, wchar_t previousSeparator,
-                           wchar_t sep) {
-    HookEvent ev = printableBoundary(L"", sep);
-    ev.previousWord = previousWord;
-    ev.previousSeparator = previousSeparator;
-    ev.wordlessBoundary = true;
-    return ev;
-}
-
 HookEvent controlBoundary(const wchar_t* word, unsigned vk) {
     HookEvent ev;
     ev.kind = HookEvent::Kind::ControlBoundary;
@@ -93,12 +71,22 @@ HookEvent controlBoundary(const wchar_t* word, unsigned vk) {
     return ev;
 }
 
-HookEvent controlBoundaryAfter(const wchar_t* word, unsigned vk,
-                               const wchar_t* previousWord,
-                               wchar_t previousSeparator) {
-    HookEvent ev = controlBoundary(word, vk);
-    ev.previousWord = previousWord;
-    ev.previousSeparator = previousSeparator;
+void typeChar(App& app, wchar_t ch) {
+    HookActivity a;
+    a.kind = HookActivity::Kind::Char;
+    a.ch = ch;
+    AppTestAccess::activity(app, a);
+}
+
+void pressBackspace(App& app) {
+    HookActivity a;
+    a.kind = HookActivity::Kind::Backspace;
+    AppTestAccess::activity(app, a);
+}
+
+HookEvent resetEvent() {
+    HookEvent ev;
+    ev.kind = HookEvent::Kind::Reset;
     return ev;
 }
 
@@ -117,21 +105,34 @@ TEST(decide_action_normal_typo_correction) {
         const wchar_t* expected;
     };
     const Case cases[] = {
-        {L"нуовую", L"новую"},
         {L"функицю", L"функцию"},
-        {L"чререз", L"через"},
-        {L"смешаный", L"смешанный"},
-        {L"Нуовую", L"Новую"},
-        {L"НУОВУЮ", L"НОВУЮ"},
+        {L"первйо", L"первой"},
+        {L"вслеенной", L"вселенной"},
+        {L"испарвляет", L"исправляет"},
+        {L"Функицю", L"Функцию"},
+        {L"ФУНКИЦЮ", L"ФУНКЦИЮ"},
     };
     for (const Case& c : cases) {
         App::ActionPlan p = AppTestAccess::decide(app, c.input, nullptr);
         CHECK(p.act);
         CHECK(p.kind == ActionKind::Typo);
         CHECK_EQ_STR(p.replacement, c.expected);
+        CHECK(p.replacement.size() == std::wstring(c.input).size());
         CHECK(!p.layoutSwitch);
         CHECK(p.before == p.after);
     }
+
+    // Only the same-length transposition and doubled-consonant insertion are
+    // allowed; other insertions and deletions are never performed.
+    CHECK(!AppTestAccess::decide(app, L"пуш", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"нуовую", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"чререз", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"кинотеат", nullptr).act);
+    App::ActionPlan doubled = AppTestAccess::decide(app, L"смешаный", nullptr);
+    CHECK(doubled.act);
+    CHECK(doubled.kind == ActionKind::Typo);
+    CHECK_EQ_STR(doubled.replacement, L"смешанный");
+    CHECK(doubled.replacement.size() == std::wstring(L"смешаный").size() + 1);
 
     // Forbidden substitutions stay untouched.
     CHECK(!AppTestAccess::decide(app, L"карова", nullptr).act);
@@ -140,6 +141,8 @@ TEST(decide_action_normal_typo_correction) {
     // Already valid Russian words are untouched.
     CHECK(!AppTestAccess::decide(app, L"новую", nullptr).act);
     CHECK(!AppTestAccess::decide(app, L"через", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"исправляется", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"справляется", nullptr).act);
 
     // Non-Russian tokens are ignored by the typo step.
     CHECK(!AppTestAccess::decide(app, L"ghbdtn", nullptr).act ||
@@ -156,17 +159,17 @@ TEST(decide_action_typo_independent_from_enabled) {
     s.enabled = false;
     s.fix_typos = true;
     AppTestAccess::setSettings(app, s);
-    App::ActionPlan p = AppTestAccess::decide(app, L"нуовую", nullptr);
+    App::ActionPlan p = AppTestAccess::decide(app, L"функицю", nullptr);
     CHECK(p.act);
     CHECK(p.kind == ActionKind::Typo);
-    CHECK_EQ_STR(p.replacement, L"новую");
+    CHECK_EQ_STR(p.replacement, L"функцию");
     CHECK(!AppTestAccess::decide(app, L"ghbdtn", nullptr).act);
 
     // Layout enabled, typos disabled: typo step is skipped.
     s.enabled = true;
     s.fix_typos = false;
     AppTestAccess::setSettings(app, s);
-    CHECK(!AppTestAccess::decide(app, L"нуовую", nullptr).act);
+    CHECK(!AppTestAccess::decide(app, L"функицю", nullptr).act);
     App::ActionPlan layout = AppTestAccess::decide(app, L"ghbdtn", nullptr);
     CHECK(layout.act);
     CHECK(layout.kind == ActionKind::Layout);
@@ -181,7 +184,7 @@ TEST(decide_action_typo_independent_from_enabled) {
     CHECK(!AppTestAccess::decide(app, L"ghbdtn", nullptr).act);
 }
 
-TEST(decide_action_priority_double_capital_and_inserts_at_end) {
+TEST(decide_action_priority_double_capital_and_same_length_typos) {
     ensureDictionaryLoaded();
     App app;
     Settings s;
@@ -202,21 +205,26 @@ TEST(decide_action_priority_double_capital_and_inserts_at_end) {
     AppTestAccess::setSettings(app, s);
     CHECK(!AppTestAccess::decide(app, L"ПРивет", nullptr).act);
 
-    // insertsAtEnd is exposed on the plan for the deferred final insertion.
+    // Same-length transposition typo corrections are planned normally.
     s.enabled = true;
     s.fix_typos = true;
     AppTestAccess::setSettings(app, s);
-    App::ActionPlan endInsert = AppTestAccess::decide(app, L"кинотеат", nullptr);
-    CHECK(endInsert.act);
-    CHECK(endInsert.kind == ActionKind::Typo);
-    CHECK_EQ_STR(endInsert.replacement, L"кинотеатр");
-    CHECK(endInsert.insertsAtEnd);
+    App::ActionPlan same = AppTestAccess::decide(app, L"функицю", nullptr);
+    CHECK(same.act);
+    CHECK(same.kind == ActionKind::Typo);
+    CHECK_EQ_STR(same.replacement, L"функцию");
+    CHECK(same.replacement.size() == std::wstring(L"функицю").size());
 
-    App::ActionPlan middleInsert = AppTestAccess::decide(app, L"смешаный", nullptr);
-    CHECK(middleInsert.act);
-    CHECK(middleInsert.kind == ActionKind::Typo);
-    CHECK_EQ_STR(middleInsert.replacement, L"смешанный");
-    CHECK(!middleInsert.insertsAtEnd);
+    // Length-changing candidates other than doubled consonants are not planned.
+    App::ActionPlan missing = AppTestAccess::decide(app, L"кинотеат", nullptr);
+    CHECK(!missing.act);
+    App::ActionPlan extra = AppTestAccess::decide(app, L"нуовую", nullptr);
+    CHECK(!extra.act);
+    App::ActionPlan doubleConsonant =
+        AppTestAccess::decide(app, L"смешаный", nullptr);
+    CHECK(doubleConsonant.act);
+    CHECK(doubleConsonant.kind == ActionKind::Typo);
+    CHECK_EQ_STR(doubleConsonant.replacement, L"смешанный");
 }
 
 TEST(boundary_typo_printable_deferred_and_completed) {
@@ -232,12 +240,12 @@ TEST(boundary_typo_printable_deferred_and_completed) {
     AppTestAccess::setSettings(app, s);
     AppTestAccess::setHooks(app, &hooks);
 
-    const HookEvent ev = printableBoundary(L"нуовую", L' ');
+    const HookEvent ev = printableBoundary(L"функицю", L' ');
     AppTestAccess::processEvent(app, ev);
 
     CHECK(AppTestAccess::deferredActive(app));
     CHECK(AppTestAccess::deferredKind(app) == ActionKind::Typo);
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"новую");
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"функцию");
     CHECK(!AppTestAccess::deferredLayoutSwitch(app));
     CHECK(hooks.deferredTimers == 1);
     CHECK(hooks.replacements.empty());
@@ -251,7 +259,7 @@ TEST(boundary_typo_printable_deferred_and_completed) {
     if (hooks.replacements.size() == 1) {
         const AppTestHooks::Injection& inj = hooks.replacements[0];
         CHECK(inj.backspaces == ev.word.size() + 1);
-        CHECK_EQ_STR(inj.text, L"новую");
+        CHECK_EQ_STR(inj.text, L"функцию");
         CHECK(inj.trailingChar == L' ');
         CHECK(inj.trailingVk == 0);
         CHECK(!inj.releaseModifiers);
@@ -261,14 +269,14 @@ TEST(boundary_typo_printable_deferred_and_completed) {
     CHECK(hooks.typoSounds == 1);
     CHECK(hooks.sounds == 0);
     CHECK(AppTestAccess::buffer(app).word().empty());
-    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"новую");
+    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"функцию");
     CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
 
     const UndoSnapshot& u = AppTestAccess::undo(app);
     CHECK(u.valid);
     CHECK(!u.undone);
-    CHECK_EQ_STR(u.original, L"нуовую");
-    CHECK_EQ_STR(u.replaced, L"новую");
+    CHECK_EQ_STR(u.original, L"функицю");
+    CHECK_EQ_STR(u.replaced, L"функцию");
     CHECK(u.layoutAfter == nullptr);
     CHECK(u.originalTrailing == L' ');
     CHECK(u.replacedTrailing == L' ');
@@ -333,7 +341,7 @@ TEST(boundary_typo_control_and_disabled_behavior) {
         AppTestAccess::setSettings(app, s);
         AppTestAccess::setHooks(app, &hooks);
 
-        const HookEvent ev = controlBoundary(L"чререз", VK_RETURN);
+        const HookEvent ev = controlBoundary(L"функицю", VK_RETURN);
         AppTestAccess::processEvent(app, ev);
         CHECK(!AppTestAccess::deferredActive(app));
         CHECK(hooks.deferredTimers == 0);
@@ -341,7 +349,7 @@ TEST(boundary_typo_control_and_disabled_behavior) {
         if (hooks.replacements.size() == 1) {
             const AppTestHooks::Injection& inj = hooks.replacements[0];
             CHECK(inj.backspaces == ev.word.size());
-            CHECK_EQ_STR(inj.text, L"через");
+            CHECK_EQ_STR(inj.text, L"функцию");
             CHECK(inj.trailingChar == 0);
             CHECK(inj.trailingVk == VK_RETURN);
             CHECK(!inj.releaseModifiers);
@@ -354,7 +362,8 @@ TEST(boundary_typo_control_and_disabled_behavior) {
     }
 
     // Both automatic modes disabled: no plan, no deferred replacement; the
-    // swallowed control key is re-injected and undo is invalidated.
+    // swallowed control key is re-injected and invalidates undo, while an
+    // ordinary printable boundary keeps the previous undo snapshot.
     {
         App app;
         AppTestHooks hooks;
@@ -366,15 +375,15 @@ TEST(boundary_typo_control_and_disabled_behavior) {
         AppTestAccess::setHooks(app, &hooks);
 
         AppTestAccess::setUndoValid(app, true);
-        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
         CHECK(!AppTestAccess::deferredActive(app));
         CHECK(hooks.deferredTimers == 0);
         CHECK(hooks.replacements.empty());
         CHECK(hooks.keys.empty());
-        CHECK(!AppTestAccess::undo(app).valid);
+        CHECK(AppTestAccess::undo(app).valid);
 
         AppTestAccess::setUndoValid(app, true);
-        AppTestAccess::processEvent(app, controlBoundary(L"нуовую", VK_TAB));
+        AppTestAccess::processEvent(app, controlBoundary(L"функицю", VK_TAB));
         CHECK(!AppTestAccess::deferredActive(app));
         CHECK(hooks.replacements.empty());
         CHECK(hooks.keys.size() == 1);
@@ -394,7 +403,7 @@ TEST(boundary_typo_control_and_disabled_behavior) {
         AppTestAccess::setSettings(app, s);
         AppTestAccess::setHooks(app, &hooks);
 
-        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
         CHECK(!AppTestAccess::deferredActive(app));
         CHECK(hooks.deferredTimers == 0);
         CHECK(hooks.replacements.empty());
@@ -447,7 +456,7 @@ TEST(boundary_layout_action_switches_layout_and_records_undo) {
     CHECK(u.replacedTrailing == L'.');
 }
 
-TEST(pending_final_insertion_defers_until_next_word_and_undoes_phrase) {
+TEST(typo_same_length_regressions) {
     ensureDictionaryLoaded();
     App app;
     AppTestHooks hooks;
@@ -460,302 +469,76 @@ TEST(pending_final_insertion_defers_until_next_word_and_undoes_phrase) {
     AppTestAccess::setSettings(app, s);
     AppTestAccess::setHooks(app, &hooks);
 
-    // Final-letter insertion on a space stays pending: no replacement yet.
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    CHECK_EQ_STR(AppTestAccess::pendingOriginal(app), L"первы");
-    CHECK(AppTestAccess::pendingCorrected(app).empty());
+    // "пуш" must not become "пунш": inserting a letter is forbidden. It also
+    // has same-length forbidden substitutions ("душ", "куш"), so it is silent.
+    AppTestAccess::processEvent(app, printableBoundary(L"пуш", L' '));
     CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.deferredTimers == 0);
     CHECK(hooks.replacements.empty());
-    CHECK(hooks.sounds == 0);
+    CHECK(hooks.skipSounds == 0);
+    CHECK(hooks.typoSounds == 0);
 
-    // Second word completes the split pair "первы йраз" -> "первый раз".
-    AppTestAccess::processEvent(app, printableBoundaryAfter(
-        L"йраз", L' ', L"первы", L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
+    // A missing final letter is not inserted; the uncorrectable word plays
+    // the skip sound and stays untouched.
+    AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.empty());
+    CHECK(hooks.skipSounds == 1);
+    CHECK(hooks.typoSounds == 0);
+
+    // "испарвляет" transposes to the dictionary word "исправляет".
+    AppTestAccess::processEvent(app, printableBoundary(L"испарвляет", L' '));
     CHECK(AppTestAccess::deferredActive(app));
     CHECK(AppTestAccess::deferredKind(app) == ActionKind::Typo);
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"первый раз");
-    CHECK(!AppTestAccess::deferredLayoutSwitch(app));
-    CHECK(hooks.deferredTimers == 1);
-    CHECK(hooks.replacements.empty());
-    CHECK(hooks.sounds == 0);
-
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"исправляет");
     AppTestAccess::completeDeferred(app);
     CHECK(!AppTestAccess::deferredActive(app));
     CHECK(hooks.replacements.size() == 1);
     if (hooks.replacements.size() == 1) {
         const AppTestHooks::Injection& inj = hooks.replacements[0];
-        CHECK(inj.backspaces == 11); // "первы йраз" + separator
-        CHECK_EQ_STR(inj.text, L"первый раз");
-        CHECK(inj.trailingChar == L' ');
-        CHECK(inj.trailingVk == 0);
-    }
-    CHECK(hooks.layoutSwitches.empty());
-    CHECK(hooks.typoSounds == 1);
-    CHECK(hooks.sounds == 0);
-    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"раз");
-    CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
-
-    const UndoSnapshot& u = AppTestAccess::undo(app);
-    CHECK(u.valid);
-    CHECK(!u.undone);
-    CHECK_EQ_STR(u.original, L"первы йраз");
-    CHECK_EQ_STR(u.replaced, L"первый раз");
-    CHECK(u.layoutAfter == nullptr);
-    CHECK(u.originalTrailing == L' ');
-    CHECK(u.replacedTrailing == L' ');
-    CHECK(u.foreground == fg);
-
-    // Undo removes the whole corrected phrase and resets the remembered word;
-    // redo restores it. Both directions clear the stale last word.
-    AppTestAccess::handleUndo(app);
-    CHECK(AppTestAccess::undo(app).undone);
-    CHECK(hooks.replacements.size() == 2);
-    if (hooks.replacements.size() == 2) {
-        const AppTestHooks::Injection& inj = hooks.replacements[1];
-        CHECK(inj.backspaces == 11);
-        CHECK_EQ_STR(inj.text, L"первы йраз");
-        CHECK(inj.trailingChar == L' ');
-        CHECK(inj.releaseModifiers);
-    }
-    CHECK(!AppTestAccess::buffer(app).hasLastWord());
-
-    AppTestAccess::handleUndo(app);
-    CHECK(!AppTestAccess::undo(app).undone);
-    CHECK(hooks.replacements.size() == 3);
-    if (hooks.replacements.size() == 3) {
-        const AppTestHooks::Injection& inj = hooks.replacements[2];
-        CHECK(inj.backspaces == 11);
-        CHECK_EQ_STR(inj.text, L"первый раз");
-        CHECK(inj.trailingChar == L' ');
-        CHECK(inj.releaseModifiers);
-    }
-    CHECK(!AppTestAccess::buffer(app).hasLastWord());
-}
-
-TEST(pending_final_insertion_keeps_valid_second_word) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = true;
-    s.fix_typos = true;
-    s.sound = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    // "первы йод": no split pair, only the first word is corrected later.
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    AppTestAccess::processEvent(app, printableBoundaryAfter(
-        L"йод", L' ', L"первы", L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(AppTestAccess::deferredActive(app));
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"первый йод");
-
-    AppTestAccess::completeDeferred(app);
-    CHECK(hooks.replacements.size() == 1);
-    if (hooks.replacements.size() == 1) {
-        const AppTestHooks::Injection& inj = hooks.replacements[0];
-        CHECK(inj.backspaces == 10); // "первы йод" + separator
-        CHECK_EQ_STR(inj.text, L"первый йод");
+        CHECK(inj.backspaces == std::wstring(L"испарвляет").size() + 1);
+        CHECK_EQ_STR(inj.text, L"исправляет");
+        CHECK(inj.text.size() == std::wstring(L"испарвляет").size());
         CHECK(inj.trailingChar == L' ');
     }
     CHECK(hooks.typoSounds == 1);
     CHECK(hooks.sounds == 0);
-    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"йод");
-    const UndoSnapshot& u = AppTestAccess::undo(app);
-    CHECK(u.valid);
-    CHECK_EQ_STR(u.original, L"первы йод");
-    CHECK_EQ_STR(u.replaced, L"первый йод");
-    CHECK(u.originalTrailing == L' ');
-    CHECK(u.replacedTrailing == L' ');
-}
 
-TEST(pending_final_insertion_wordless_boundary) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = true;
-    s.fix_typos = true;
-    s.sound = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    // "кинотеат  " (second space) finishes the pending correction.
-    AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    CHECK_EQ_STR(AppTestAccess::pendingCorrected(app), L"кинотеатр");
-    AppTestAccess::processEvent(app, wordlessBoundary(L"кинотеат", L' ', L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(AppTestAccess::deferredActive(app));
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"кинотеатр  ");
-    CHECK(hooks.deferredTimers == 1);
-
-    AppTestAccess::completeDeferred(app);
-    CHECK(hooks.replacements.size() == 1);
-    if (hooks.replacements.size() == 1) {
-        const AppTestHooks::Injection& inj = hooks.replacements[0];
-        CHECK(inj.backspaces == 10); // "кинотеат  "
-        CHECK_EQ_STR(inj.text, L"кинотеатр  ");
-        CHECK(inj.trailingChar == 0);
-    }
-    CHECK(hooks.typoSounds == 1);
-    CHECK(hooks.sounds == 0);
-    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"кинотеатр");
-    CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
-    const UndoSnapshot& u = AppTestAccess::undo(app);
-    CHECK(u.valid);
-    CHECK_EQ_STR(u.original, L"кинотеат  ");
-    CHECK_EQ_STR(u.replaced, L"кинотеатр  ");
-    CHECK(u.originalTrailing == 0);
-    CHECK(u.replacedTrailing == 0);
-
-    // Punctuation after the pending word also completes it.
+    // "исправляется" is a valid dictionary word and must not lose its "и"
+    // (the old deletion behavior turned it into "справляется").
     App app2;
     AppTestHooks hooks2;
-    hooks2.foreground = fakeForeground();
+    hooks2.foreground = fg;
     AppTestAccess::setSettings(app2, s);
     AppTestAccess::setHooks(app2, &hooks2);
-    AppTestAccess::processEvent(app2, printableBoundary(L"кинотеат", L' '));
-    AppTestAccess::processEvent(app2, wordlessBoundary(L"кинотеат", L' ', L','));
-    CHECK(AppTestAccess::deferredActive(app2));
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app2), L"кинотеатр ,");
-    AppTestAccess::completeDeferred(app2);
-    CHECK(hooks2.replacements.size() == 1);
-    if (hooks2.replacements.size() == 1) {
-        CHECK_EQ_STR(hooks2.replacements[0].text, L"кинотеатр ,");
-        CHECK(hooks2.replacements[0].backspaces == 10);
-    }
-
-    // An ambiguous final insertion with no following word is left untouched.
-    App app3;
-    AppTestHooks hooks3;
-    hooks3.foreground = fakeForeground();
-    AppTestAccess::setSettings(app3, s);
-    AppTestAccess::setHooks(app3, &hooks3);
-    AppTestAccess::processEvent(app3, printableBoundary(L"первы", L' '));
-    AppTestAccess::processEvent(app3, wordlessBoundary(L"первы", L' ', L' '));
-    CHECK(!AppTestAccess::pendingActive(app3));
-    CHECK(!AppTestAccess::deferredActive(app3));
-    CHECK(hooks3.replacements.empty());
-}
-
-TEST(pending_final_insertion_control_boundary) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = true;
-    s.fix_typos = true;
-    s.sound = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    AppTestAccess::processEvent(app, controlBoundaryAfter(
-        L"йраз", VK_RETURN, L"первы", L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.deferredTimers == 0);
-    CHECK(hooks.replacements.size() == 1);
-    if (hooks.replacements.size() == 1) {
-        const AppTestHooks::Injection& inj = hooks.replacements[0];
-        CHECK(inj.backspaces == 10); // "первы йраз"
-        CHECK_EQ_STR(inj.text, L"первый раз");
-        CHECK(inj.trailingChar == 0);
-        CHECK(inj.trailingVk == VK_RETURN);
-    }
-    CHECK(hooks.keys.empty());
-    CHECK(hooks.typoSounds == 1);
-    CHECK(hooks.sounds == 0);
-    CHECK(!AppTestAccess::undo(app).valid);
-}
-
-TEST(pending_final_insertion_reset_and_mismatch_drop_it) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = true;
-    s.fix_typos = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    HookEvent reset;
-    reset.kind = HookEvent::Kind::Reset;
-    AppTestAccess::processEvent(app, reset);
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(!AppTestAccess::deferredActive(app));
-
-    // Previous word mismatch (backspace/caret movement) drops pending and
-    // processes the current event normally.
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    AppTestAccess::processEvent(app, printableBoundaryAfter(
-        L"функицю", L' ', L"другое", L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(AppTestAccess::deferredActive(app));
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"функцию");
-
-    // Undo hotkey before resolution also drops pending without correcting.
-    App app2;
-    AppTestHooks hooks2;
-    hooks2.foreground = fakeForeground();
-    AppTestAccess::setSettings(app2, s);
-    AppTestAccess::setHooks(app2, &hooks2);
-    AppTestAccess::processEvent(app2, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app2));
-    HookEvent undoEv;
-    undoEv.kind = HookEvent::Kind::UndoHotkey;
-    AppTestAccess::processEvent(app2, undoEv);
-    CHECK(!AppTestAccess::pendingActive(app2));
-    CHECK(hooks2.replacements.empty());
-}
-
-TEST(pending_final_insertion_only_for_space_separator) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = true;
-    s.fix_typos = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    // Comma is not a space: final-letter insertion is corrected immediately.
-    AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L','));
-    CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(AppTestAccess::deferredActive(app));
-    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"кинотеатр");
-    AppTestAccess::completeDeferred(app);
-    CHECK(hooks.replacements.size() == 1);
-    if (hooks.replacements.size() == 1) {
-        CHECK_EQ_STR(hooks.replacements[0].text, L"кинотеатр");
-        CHECK(hooks.replacements[0].trailingChar == L',');
-    }
-
-    // Ambiguous "первы," is not guessed without a following word.
-    App app2;
-    AppTestHooks hooks2;
-    hooks2.foreground = fakeForeground();
-    AppTestAccess::setSettings(app2, s);
-    AppTestAccess::setHooks(app2, &hooks2);
-    AppTestAccess::processEvent(app2, printableBoundary(L"первы", L','));
-    CHECK(!AppTestAccess::pendingActive(app2));
+    AppTestAccess::processEvent(app2, printableBoundary(L"исправляется", L' '));
     CHECK(!AppTestAccess::deferredActive(app2));
     CHECK(hooks2.replacements.empty());
+    CHECK(hooks2.typoSounds == 0);
+    CHECK(hooks2.skipSounds == 0);
+    CHECK(!AppTestAccess::undo(app2).valid);
+}
+
+TEST(typo_length_changing_words_untouched) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = true;
+    s.fix_typos = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    const wchar_t* words[] = {
+        L"нуовую", L"чререз", L"приве", L"кинотеат",
+    };
+    for (const wchar_t* w : words) {
+        AppTestAccess::processEvent(app, printableBoundary(w, L' '));
+        CHECK(!AppTestAccess::deferredActive(app));
+        CHECK(hooks.replacements.empty());
+        CHECK(hooks.deferredTimers == 0);
+        CHECK(!AppTestAccess::undo(app).valid);
+    }
 }
 
 TEST(skip_sound_plays_when_typo_word_is_not_corrected) {
@@ -792,14 +575,140 @@ TEST(skip_sound_plays_when_typo_word_is_not_corrected) {
     CHECK(hooks.keys.size() == 1);
     CHECK(hooks.skipSounds == 0);
 
-    // An ambiguous pending word that cannot be resolved plays the skip sound.
-    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-    CHECK(AppTestAccess::pendingActive(app));
-    CHECK(hooks.skipSounds == 0);
-    AppTestAccess::processEvent(app, wordlessBoundary(L"первы", L' ', L' '));
-    CHECK(!AppTestAccess::pendingActive(app));
+    // An uncorrectable Russian token (missing final letter, no same-length
+    // transposition) plays the skip sound and stays untouched.
+    AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
     CHECK(hooks.skipSounds == 1);
     CHECK(hooks.typoSounds == 0);
+    CHECK(hooks.replacements.empty());
+}
+
+TEST(undo_survives_typing_next_word_and_preserves_tail) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    const HWND fg = fakeForeground();
+    hooks.foreground = fg;
+    Settings s;
+    s.enabled = false;
+    s.fix_typos = true;
+    s.sound = false;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    // Correct "смешаный" -> "смешанный" via doubled-consonant insertion.
+    AppTestAccess::processEvent(app, printableBoundary(L"смешаный", L' '));
+    CHECK(AppTestAccess::deferredActive(app));
+    CHECK(AppTestAccess::deferredKind(app) == ActionKind::Typo);
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"смешанный");
+    AppTestAccess::completeDeferred(app);
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.size() == 1);
+    if (hooks.replacements.size() == 1) {
+        const AppTestHooks::Injection& inj = hooks.replacements[0];
+        CHECK(inj.backspaces == std::wstring(L"смешаный").size() + 1);
+        CHECK_EQ_STR(inj.text, L"смешанный");
+        CHECK(inj.trailingChar == L' ');
+    }
+
+    const UndoSnapshot& u = AppTestAccess::undo(app);
+    CHECK(u.valid);
+    CHECK(!u.undone);
+    CHECK_EQ_STR(u.original, L"смешаный");
+    CHECK_EQ_STR(u.replaced, L"смешанный");
+    CHECK(u.tail.empty());
+
+    // Type the next word and its boundary; the correction stays undoable and
+    // the typed text is remembered as the tail.
+    const std::wstring next = L"привет";
+    for (wchar_t ch : next) typeChar(app, ch);
+    typeChar(app, L' ');
+    AppTestAccess::processEvent(app, printableBoundary(L"привет", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.size() == 1);
+    CHECK(AppTestAccess::undo(app).valid);
+    CHECK_EQ_STR(AppTestAccess::undo(app).tail, L"привет ");
+
+    // Undo replaces only the corrected word and keeps the next word intact.
+    AppTestAccess::handleUndo(app);
+    CHECK(hooks.replacements.size() == 2);
+    if (hooks.replacements.size() == 2) {
+        const AppTestHooks::Injection& inj = hooks.replacements[1];
+        CHECK(inj.backspaces ==
+              std::wstring(L"смешанный").size() + 1 + std::wstring(L"привет ").size());
+        CHECK_EQ_STR(inj.text, L"смешаный привет ");
+        CHECK(inj.trailingChar == 0);
+        CHECK(inj.releaseModifiers);
+    }
+    CHECK(AppTestAccess::undo(app).undone);
+
+    // Second press redoes the correction while preserving the same tail.
+    AppTestAccess::handleUndo(app);
+    CHECK(hooks.replacements.size() == 3);
+    if (hooks.replacements.size() == 3) {
+        const AppTestHooks::Injection& inj = hooks.replacements[2];
+        CHECK(inj.backspaces ==
+              std::wstring(L"смешаный").size() + 1 + std::wstring(L"привет ").size());
+        CHECK_EQ_STR(inj.text, L"смешанный привет ");
+        CHECK(inj.trailingChar == 0);
+        CHECK(inj.releaseModifiers);
+    }
+    CHECK(!AppTestAccess::undo(app).undone);
+
+    // Backspace only trims the typed tail; reaching the replaced word itself
+    // invalidates the snapshot.
+    typeChar(app, L'!');
+    CHECK_EQ_STR(AppTestAccess::undo(app).tail, L"привет !");
+    pressBackspace(app);
+    CHECK_EQ_STR(AppTestAccess::undo(app).tail, L"привет ");
+    for (size_t i = 0; i < std::wstring(L"привет ").size(); ++i)
+        pressBackspace(app);
+    CHECK(AppTestAccess::undo(app).valid);
+    CHECK(AppTestAccess::undo(app).tail.empty());
+    pressBackspace(app);
+    CHECK(!AppTestAccess::undo(app).valid);
+}
+
+TEST(undo_retained_until_reset_or_new_correction) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = false;
+    s.fix_typos = true;
+    s.sound = false;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
+    AppTestAccess::completeDeferred(app);
+    CHECK(AppTestAccess::undo(app).valid);
+
+    // Ordinary typing and a completed ordinary word keep undo valid.
+    typeChar(app, L'д');
+    typeChar(app, L'а');
+    AppTestAccess::processEvent(app, printableBoundary(L"да", L' '));
+    CHECK(AppTestAccess::undo(app).valid);
+
+    // Reset/navigation/click invalidates.
+    AppTestAccess::processEvent(app, resetEvent());
+    CHECK(!AppTestAccess::undo(app).valid);
+
+    // A new correction replaces the previous snapshot and starts an empty tail.
+    AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
+    AppTestAccess::completeDeferred(app);
+    typeChar(app, L'x');
+    CHECK(AppTestAccess::undo(app).valid);
+    CHECK_EQ_STR(AppTestAccess::undo(app).tail, L"x");
+    AppTestAccess::processEvent(app, printableBoundary(L"смешаный", L' '));
+    AppTestAccess::completeDeferred(app);
+    const UndoSnapshot& u = AppTestAccess::undo(app);
+    CHECK(u.valid);
+    CHECK_EQ_STR(u.original, L"смешаный");
+    CHECK_EQ_STR(u.replaced, L"смешанный");
+    CHECK(u.tail.empty());
 }
 
 TEST(skip_sound_respects_sound_and_fix_typos_settings) {
@@ -815,8 +724,7 @@ TEST(skip_sound_respects_sound_and_fix_typos_settings) {
         hooks.foreground = fakeForeground();
         AppTestAccess::setSettings(app, muted);
         AppTestAccess::setHooks(app, &hooks);
-        AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
-        AppTestAccess::processEvent(app, wordlessBoundary(L"первы", L' ', L' '));
+        AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
         CHECK(hooks.skipSounds == 0);
         AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
         CHECK(hooks.skipSounds == 0);
@@ -834,7 +742,7 @@ TEST(skip_sound_respects_sound_and_fix_typos_settings) {
         AppTestAccess::setHooks(app, &hooks);
         AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
         CHECK(hooks.skipSounds == 0);
-        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
         CHECK(hooks.skipSounds == 0);
     }
 }
