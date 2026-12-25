@@ -469,20 +469,16 @@ TEST(typo_same_length_regressions) {
     AppTestAccess::setSettings(app, s);
     AppTestAccess::setHooks(app, &hooks);
 
-    // "пуш" must not become "пунш": inserting a letter is forbidden. It also
-    // has same-length forbidden substitutions ("душ", "куш"), so it is silent.
+    // "пуш" must not become "пунш": inserting a letter is forbidden.
     AppTestAccess::processEvent(app, printableBoundary(L"пуш", L' '));
     CHECK(!AppTestAccess::deferredActive(app));
     CHECK(hooks.replacements.empty());
-    CHECK(hooks.skipSounds == 0);
     CHECK(hooks.typoSounds == 0);
 
-    // A missing final letter is not inserted; the uncorrectable word plays
-    // the skip sound and stays untouched.
+    // A missing final letter is not inserted; the uncorrectable word stays untouched.
     AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
     CHECK(!AppTestAccess::deferredActive(app));
     CHECK(hooks.replacements.empty());
-    CHECK(hooks.skipSounds == 1);
     CHECK(hooks.typoSounds == 0);
 
     // "испарвляет" transposes to the dictionary word "исправляет".
@@ -514,7 +510,6 @@ TEST(typo_same_length_regressions) {
     CHECK(!AppTestAccess::deferredActive(app2));
     CHECK(hooks2.replacements.empty());
     CHECK(hooks2.typoSounds == 0);
-    CHECK(hooks2.skipSounds == 0);
     CHECK(!AppTestAccess::undo(app2).valid);
 }
 
@@ -539,49 +534,6 @@ TEST(typo_length_changing_words_untouched) {
         CHECK(hooks.deferredTimers == 0);
         CHECK(!AppTestAccess::undo(app).valid);
     }
-}
-
-TEST(skip_sound_plays_when_typo_word_is_not_corrected) {
-    ensureDictionaryLoaded();
-    App app;
-    AppTestHooks hooks;
-    hooks.foreground = fakeForeground();
-    Settings s;
-    s.enabled = false;
-    s.fix_typos = true;
-    s.sound = true;
-    AppTestAccess::setSettings(app, s);
-    AppTestAccess::setHooks(app, &hooks);
-
-    // Forbidden substitution ("карова", "превет") stays untouched and silent.
-    AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
-    CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.replacements.empty());
-    CHECK(hooks.skipSounds == 0);
-    CHECK(hooks.typoSounds == 0);
-    CHECK(hooks.sounds == 0);
-
-    AppTestAccess::processEvent(app, printableBoundary(L"превет", L' '));
-    CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.skipSounds == 0);
-
-    // Correctly spelled dictionary words and non-Russian tokens stay silent.
-    AppTestAccess::processEvent(app, printableBoundary(L"привет", L' '));
-    AppTestAccess::processEvent(app, printableBoundary(L"ghbdtn", L' '));
-    CHECK(hooks.skipSounds == 0);
-
-    // Control boundary re-injects the separator and keeps substitution silent.
-    AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
-    CHECK(hooks.keys.size() == 1);
-    CHECK(hooks.skipSounds == 0);
-
-    // An uncorrectable Russian token (missing final letter, no same-length
-    // transposition) plays the skip sound and stays untouched.
-    AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
-    CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.skipSounds == 1);
-    CHECK(hooks.typoSounds == 0);
-    CHECK(hooks.replacements.empty());
 }
 
 TEST(undo_survives_typing_next_word_and_preserves_tail) {
@@ -711,38 +663,3 @@ TEST(undo_retained_until_reset_or_new_correction) {
     CHECK(u.tail.empty());
 }
 
-TEST(skip_sound_respects_sound_and_fix_typos_settings) {
-    ensureDictionaryLoaded();
-
-    Settings muted;
-    muted.enabled = false;
-    muted.fix_typos = true;
-    muted.sound = false;
-    {
-        App app;
-        AppTestHooks hooks;
-        hooks.foreground = fakeForeground();
-        AppTestAccess::setSettings(app, muted);
-        AppTestAccess::setHooks(app, &hooks);
-        AppTestAccess::processEvent(app, printableBoundary(L"кинотеат", L' '));
-        CHECK(hooks.skipSounds == 0);
-        AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
-        CHECK(hooks.skipSounds == 0);
-    }
-
-    Settings typosOff;
-    typosOff.enabled = true;
-    typosOff.fix_typos = false;
-    typosOff.sound = true;
-    {
-        App app;
-        AppTestHooks hooks;
-        hooks.foreground = fakeForeground();
-        AppTestAccess::setSettings(app, typosOff);
-        AppTestAccess::setHooks(app, &hooks);
-        AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
-        CHECK(hooks.skipSounds == 0);
-        AppTestAccess::processEvent(app, printableBoundary(L"функицю", L' '));
-        CHECK(hooks.skipSounds == 0);
-    }
-}

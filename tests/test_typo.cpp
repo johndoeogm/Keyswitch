@@ -233,16 +233,8 @@ TEST(typo_corrector_forbids_substitution_and_keeps_words) {
 
     typo::Correction c = typo::correctWord(L"карова", dict);
     CHECK(!c.changed);
-    CHECK(c.forbiddenSubstitution);
     c = typo::correctWord(L"превет", dict);
     CHECK(!c.changed);
-    CHECK(c.forbiddenSubstitution);
-
-    // An ambiguous allowed edit is not reported as a substitution skip.
-    typo::Lookup ambig = setLookup({L"бав", L"авб"});
-    c = typo::correctWord(L"абв", ambig);
-    CHECK(!c.changed);
-    CHECK(!c.forbiddenSubstitution);
 
     const wchar_t* unchanged[] = {
         L"новую", L"функцию", L"первой", L"вселенной", L"смешанный", L"через",

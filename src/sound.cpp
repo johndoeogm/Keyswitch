@@ -14,7 +14,6 @@ namespace {
 HINSTANCE g_instance = nullptr;
 const void* g_wave = nullptr;
 const void* g_typoWave = nullptr;
-const void* g_skipWave = nullptr;
 
 const void* loadWaveResource(const wchar_t* id) {
     if (!g_instance) return nullptr;
@@ -39,7 +38,6 @@ void init(void* hInstance) {
     g_instance = static_cast<HINSTANCE>(hInstance);
     g_wave = loadWaveResource(MAKEINTRESOURCEW(IDR_SOUND_WAV));
     g_typoWave = loadWaveResource(MAKEINTRESOURCEW(IDR_SOUND_TYPO));
-    g_skipWave = loadWaveResource(MAKEINTRESOURCEW(IDR_SOUND_SKIP));
 }
 
 void play() {
@@ -48,10 +46,6 @@ void play() {
 
 void playTypo() {
     playWave(g_typoWave);
-}
-
-void playSkip() {
-    playWave(g_skipWave);
 }
 
 } // namespace sound

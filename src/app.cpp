@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include "autostart.h"
 #include "clipboard_safe.h"
@@ -197,12 +198,11 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case tray_ui::WM_APP_TRAY: {
             UINT ev = LOWORD(lParam);
-            if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP) {
-                int cmd = tray_ui::showMenu(hwnd, settings_.enabled, settings_.fix_typos,
-                                            isAutostartEnabled());
+            if (ev == WM_LBUTTONUP || ev == WM_RBUTTONUP || ev == WM_MBUTTONUP ||
+                ev == WM_XBUTTONUP || ev == WM_CONTEXTMENU || ev == NIN_SELECT ||
+                ev == NIN_KEYSELECT) {
+                int cmd = tray_ui::showMenu(hwnd);
                 if (cmd) handleTrayCommand(cmd);
-            } else if (ev == WM_LBUTTONDBLCLK) {
-                showSettings();
             }
             return 0;
         }
@@ -320,14 +320,6 @@ void App::playTypoFeedback() {
     sound::playTypo();
 }
 
-void App::playSkipFeedback() {
-    if (testHooks_) {
-        ++testHooks_->skipSounds;
-        return;
-    }
-    sound::playSkip();
-}
-
 void App::armDeferredTimer() {
     if (testHooks_) {
         ++testHooks_->deferredTimers;
@@ -395,14 +387,6 @@ App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
             plan.layoutSwitch = false;
             plan.target = Lang::Ru;
             return plan;
-        }
-        // A Russian token missing from the dictionary that could not be
-        // corrected is skipped; the caller plays the short "не-а" signal,
-        // except for words that would only match via a forbidden single-letter
-        // substitution (such as "карова"/"превет"), which stay silent.
-        if (!ru_dictionary::contains(lowerCopy(word)) &&
-            !c.forbiddenSubstitution) {
-            plan.typoSkipped = true;
         }
     }
     return plan;
@@ -508,7 +492,6 @@ void App::processHookEvent(const HookEvent& ev) {
             // The key was swallowed by the hook, so re-inject the separator.
             sendKey(ev.separatorVk);
             invalidateUndo();
-            if (settings_.sound && plan.typoSkipped) playSkipFeedback();
             return;
         }
         bool ok = sendReplacement(ev.word.size(), plan.replacement, 0,
@@ -538,7 +521,6 @@ void App::processHookEvent(const HookEvent& ev) {
     if (!plan.act) {
         // Ordinary typing/boundaries do not invalidate the last correction;
         // tail characters are recorded through onHookActivity().
-        if (settings_.sound && plan.typoSkipped) playSkipFeedback();
         return;
     }
     invalidateUndo(); // a new correction will replace the previous snapshot
@@ -810,27 +792,9 @@ void App::handleUndo() {
 
 void App::handleTrayCommand(int cmd) {
     switch (cmd) {
-        case tray_ui::IDM_TOGGLE_ENABLED: {
-            Settings next = settings_;
-            next.enabled = !settings_.enabled;
-            applySettings(next);
-            break;
-        }
-        case tray_ui::IDM_TOGGLE_FIX_TYPOS: {
-            Settings next = settings_;
-            next.fix_typos = !settings_.fix_typos;
-            applySettings(next);
-            break;
-        }
         case tray_ui::IDM_SETTINGS:
             showSettings();
             break;
-        case tray_ui::IDM_TOGGLE_AUTOSTART: {
-            Settings next = settings_;
-            next.autostart = !isAutostartEnabled();
-            applySettings(next);
-            break;
-        }
         case tray_ui::IDM_EXIT:
             PostQuitMessage(0);
             break;

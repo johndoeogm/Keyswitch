@@ -6,6 +6,4 @@ void init(void* hInstance);
 void play();
 // Plays the embedded soft typo trill asynchronously (no-op if unavailable).
 void playTypo();
-// Plays the embedded short two-note "не-а" skip signal asynchronously.
-void playSkip();
 }

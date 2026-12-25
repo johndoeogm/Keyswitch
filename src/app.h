@@ -52,7 +52,6 @@ struct AppTestHooks {
     std::vector<HKL> layoutSwitches;
     int sounds = 0;
     int typoSounds = 0;
-    int skipSounds = 0;
     int deferredTimers = 0;
 };
 
@@ -62,7 +61,6 @@ public:
         bool act = false;
         ActionKind kind = ActionKind::None;
         bool layoutSwitch = false;
-        bool typoSkipped = false;
         std::wstring replacement;
         HKL before = nullptr;
         HKL after = nullptr;
@@ -93,7 +91,6 @@ private:
     void switchLayout(HKL hkl);
     void playFeedback();
     void playTypoFeedback();
-    void playSkipFeedback();
     void armDeferredTimer();
 
     void handleTrayCommand(int cmd);

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Single source of truth for the application version (X.XXX).
-set(KS_VERSION "1.004")
+set(KS_VERSION "1.005")
 string(REPLACE "." ";" _ks_version_parts "${KS_VERSION}")
 list(GET _ks_version_parts 0 _ks_ver_major)
 list(GET _ks_version_parts 1 _ks_ver_build)
@@ -46,7 +46,7 @@ set(KS_APP_SOURCES
 add_executable(Keyswitch WIN32 ${KS_APP_SOURCES} Keyswitch.rc)
 # Rebuild the application resource when the embedded icon/sound changes.
 set_source_files_properties(Keyswitch.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/sound.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/typo.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/skip.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/ru_words.txt")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/sound.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/typo.wav;${CMAKE_CURRENT_SOURCE_DIR}/res/ru_words.txt")
 set_target_properties(Keyswitch PROPERTIES
     OUTPUT_NAME "Keyswitch${KS_VERSION_FILE_SUFFIX}_portable")
 target_include_directories(Keyswitch PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
