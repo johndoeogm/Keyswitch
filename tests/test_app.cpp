@@ -757,3 +757,84 @@ TEST(pending_final_insertion_only_for_space_separator) {
     CHECK(!AppTestAccess::deferredActive(app2));
     CHECK(hooks2.replacements.empty());
 }
+
+TEST(skip_sound_plays_when_typo_word_is_not_corrected) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = false;
+    s.fix_typos = true;
+    s.sound = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    // Forbidden substitution ("карова", "превет") is skipped with a short
+    // negative "не-а" sound instead of the typo trill.
+    AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.empty());
+    CHECK(hooks.skipSounds == 1);
+    CHECK(hooks.typoSounds == 0);
+    CHECK(hooks.sounds == 0);
+
+    AppTestAccess::processEvent(app, printableBoundary(L"превет", L' '));
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.skipSounds == 2);
+
+    // Correctly spelled dictionary words and non-Russian tokens stay silent.
+    AppTestAccess::processEvent(app, printableBoundary(L"привет", L' '));
+    AppTestAccess::processEvent(app, printableBoundary(L"ghbdtn", L' '));
+    CHECK(hooks.skipSounds == 2);
+
+    // Control boundary uses the same rule after re-injecting the separator.
+    AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
+    CHECK(hooks.keys.size() == 1);
+    CHECK(hooks.skipSounds == 3);
+
+    // An ambiguous pending word that cannot be resolved plays the skip sound.
+    AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
+    CHECK(AppTestAccess::pendingActive(app));
+    CHECK(hooks.skipSounds == 3);
+    AppTestAccess::processEvent(app, wordlessBoundary(L"первы", L' ', L' '));
+    CHECK(!AppTestAccess::pendingActive(app));
+    CHECK(hooks.skipSounds == 4);
+    CHECK(hooks.typoSounds == 0);
+}
+
+TEST(skip_sound_respects_sound_and_fix_typos_settings) {
+    ensureDictionaryLoaded();
+
+    Settings muted;
+    muted.enabled = false;
+    muted.fix_typos = true;
+    muted.sound = false;
+    {
+        App app;
+        AppTestHooks hooks;
+        hooks.foreground = fakeForeground();
+        AppTestAccess::setSettings(app, muted);
+        AppTestAccess::setHooks(app, &hooks);
+        AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
+        CHECK(hooks.skipSounds == 0);
+        AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
+        CHECK(hooks.skipSounds == 0);
+    }
+
+    Settings typosOff;
+    typosOff.enabled = true;
+    typosOff.fix_typos = false;
+    typosOff.sound = true;
+    {
+        App app;
+        AppTestHooks hooks;
+        hooks.foreground = fakeForeground();
+        AppTestAccess::setSettings(app, typosOff);
+        AppTestAccess::setHooks(app, &hooks);
+        AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
+        CHECK(hooks.skipSounds == 0);
+        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        CHECK(hooks.skipSounds == 0);
+    }
+}

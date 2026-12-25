@@ -328,6 +328,14 @@ void App::playTypoFeedback() {
     sound::playTypo();
 }
 
+void App::playSkipFeedback() {
+    if (testHooks_) {
+        ++testHooks_->skipSounds;
+        return;
+    }
+    sound::playSkip();
+}
+
 void App::armDeferredTimer() {
     if (testHooks_) {
         ++testHooks_->deferredTimers;
@@ -397,6 +405,11 @@ App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
             plan.target = Lang::Ru;
             return plan;
         }
+        // A Russian token missing from the dictionary that could not be
+        // corrected (ambiguous or requiring a forbidden substitution) is
+        // skipped; the caller plays the short "не-а" signal for it.
+        if (!ru_dictionary::contains(lowerCopy(word)))
+            plan.typoSkipped = true;
     }
     return plan;
 }
@@ -485,6 +498,7 @@ void App::processHookEvent(const HookEvent& ev) {
                 if (replaced == original) {
                     sendKey(ev.separatorVk);
                     undo_.valid = false;
+                    if (settings_.sound) playSkipFeedback();
                     return;
                 }
                 bool ok = sendReplacement(original.size(), replaced, 0,
@@ -517,6 +531,7 @@ void App::processHookEvent(const HookEvent& ev) {
                     correctedPendingFirst(pending, std::wstring());
                 if (correctedFirst == pending.originalWord) {
                     undo_.valid = false;
+                    if (settings_.sound) playSkipFeedback();
                     return;
                 }
                 std::wstring original =
@@ -558,6 +573,7 @@ void App::processHookEvent(const HookEvent& ev) {
                 }
                 if (replaced == original) {
                     undo_.valid = false;
+                    if (settings_.sound) playSkipFeedback();
                     return;
                 }
                 deferred_ = DeferredBoundary{};
@@ -596,6 +612,7 @@ void App::processHookEvent(const HookEvent& ev) {
             // The key was swallowed by the hook, so re-inject the separator.
             sendKey(ev.separatorVk);
             undo_.valid = false;
+            if (settings_.sound && plan.typoSkipped) playSkipFeedback();
             return;
         }
         bool ok = sendReplacement(ev.word.size(), plan.replacement, 0,
@@ -636,6 +653,7 @@ void App::processHookEvent(const HookEvent& ev) {
     }
     if (!plan.act) {
         undo_.valid = false;
+        if (settings_.sound && plan.typoSkipped) playSkipFeedback();
         return;
     }
     if (plan.kind == ActionKind::Typo && plan.insertsAtEnd &&
