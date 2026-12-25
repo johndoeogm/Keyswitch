@@ -770,36 +770,35 @@ TEST(skip_sound_plays_when_typo_word_is_not_corrected) {
     AppTestAccess::setSettings(app, s);
     AppTestAccess::setHooks(app, &hooks);
 
-    // Forbidden substitution ("карова", "превет") is skipped with a short
-    // negative "не-а" sound instead of the typo trill.
+    // Forbidden substitution ("карова", "превет") stays untouched and silent.
     AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
     CHECK(!AppTestAccess::deferredActive(app));
     CHECK(hooks.replacements.empty());
-    CHECK(hooks.skipSounds == 1);
+    CHECK(hooks.skipSounds == 0);
     CHECK(hooks.typoSounds == 0);
     CHECK(hooks.sounds == 0);
 
     AppTestAccess::processEvent(app, printableBoundary(L"превет", L' '));
     CHECK(!AppTestAccess::deferredActive(app));
-    CHECK(hooks.skipSounds == 2);
+    CHECK(hooks.skipSounds == 0);
 
     // Correctly spelled dictionary words and non-Russian tokens stay silent.
     AppTestAccess::processEvent(app, printableBoundary(L"привет", L' '));
     AppTestAccess::processEvent(app, printableBoundary(L"ghbdtn", L' '));
-    CHECK(hooks.skipSounds == 2);
+    CHECK(hooks.skipSounds == 0);
 
-    // Control boundary uses the same rule after re-injecting the separator.
+    // Control boundary re-injects the separator and keeps substitution silent.
     AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
     CHECK(hooks.keys.size() == 1);
-    CHECK(hooks.skipSounds == 3);
+    CHECK(hooks.skipSounds == 0);
 
     // An ambiguous pending word that cannot be resolved plays the skip sound.
     AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
     CHECK(AppTestAccess::pendingActive(app));
-    CHECK(hooks.skipSounds == 3);
+    CHECK(hooks.skipSounds == 0);
     AppTestAccess::processEvent(app, wordlessBoundary(L"первы", L' ', L' '));
     CHECK(!AppTestAccess::pendingActive(app));
-    CHECK(hooks.skipSounds == 4);
+    CHECK(hooks.skipSounds == 1);
     CHECK(hooks.typoSounds == 0);
 }
 
@@ -816,7 +815,8 @@ TEST(skip_sound_respects_sound_and_fix_typos_settings) {
         hooks.foreground = fakeForeground();
         AppTestAccess::setSettings(app, muted);
         AppTestAccess::setHooks(app, &hooks);
-        AppTestAccess::processEvent(app, printableBoundary(L"карова", L' '));
+        AppTestAccess::processEvent(app, printableBoundary(L"первы", L' '));
+        AppTestAccess::processEvent(app, wordlessBoundary(L"первы", L' ', L' '));
         CHECK(hooks.skipSounds == 0);
         AppTestAccess::processEvent(app, controlBoundary(L"карова", VK_RETURN));
         CHECK(hooks.skipSounds == 0);

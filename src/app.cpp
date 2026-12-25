@@ -406,10 +406,13 @@ App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
             return plan;
         }
         // A Russian token missing from the dictionary that could not be
-        // corrected (ambiguous or requiring a forbidden substitution) is
-        // skipped; the caller plays the short "не-а" signal for it.
-        if (!ru_dictionary::contains(lowerCopy(word)))
+        // corrected is skipped; the caller plays the short "не-а" signal,
+        // except for words that would only match via a forbidden single-letter
+        // substitution (such as "карова"/"превет"), which stay silent.
+        if (!ru_dictionary::contains(lowerCopy(word)) &&
+            !c.forbiddenSubstitution) {
             plan.typoSkipped = true;
+        }
     }
     return plan;
 }

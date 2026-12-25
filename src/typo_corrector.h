@@ -12,6 +12,10 @@ struct Correction {
     std::wstring replacement;
     Kind kind = Kind::None;
     bool insertsAtEnd = false;
+    // True when the word is not a dictionary word and has no allowed
+    // one-edit correction, but a dictionary word exists via a single-letter
+    // substitution (which is intentionally forbidden).
+    bool forbiddenSubstitution = false;
 };
 
 using Lookup = std::function<bool(const std::wstring&)>;

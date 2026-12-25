@@ -131,7 +131,24 @@ Correction correctWord(const std::wstring& word, const Lookup& lookup) {
         }
         if (matches > 1) break;
     }
-    if (matches != 1) return result;
+    if (matches != 1) {
+        // Only classify substitution when no allowed edit candidate exists;
+        // ambiguous allowed edits stay in the regular skip category.
+        if (matches == 0) {
+            for (size_t i = 0; i < len && !result.forbiddenSubstitution; ++i) {
+                std::wstring cand = lower;
+                for (const wchar_t* p = kRussianLower; *p; ++p) {
+                    if (*p == lower[i]) continue;
+                    cand[i] = *p;
+                    if (lookup(cand)) {
+                        result.forbiddenSubstitution = true;
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
 
     result.changed = true;
     result.kind = winner.kind;
