@@ -14,9 +14,25 @@
 
 struct AppTestAccess {
     static void setSettings(App& app, const Settings& s) { app.settings_ = s; }
+    static void setHooks(App& app, AppTestHooks* hooks) { app.testHooks_ = hooks; }
     static App::ActionPlan decide(App& app, const std::wstring& word, HWND fg) {
         return app.decideAction(word, fg);
     }
+    static void processEvent(App& app, const HookEvent& ev) {
+        app.processHookEvent(ev);
+    }
+    static void completeDeferred(App& app) { app.completeDeferredBoundary(); }
+    static bool deferredActive(const App& app) { return app.deferred_.active; }
+    static ActionKind deferredKind(const App& app) { return app.deferred_.plan.kind; }
+    static const std::wstring& deferredReplacement(const App& app) {
+        return app.deferred_.plan.replacement;
+    }
+    static bool deferredLayoutSwitch(const App& app) {
+        return app.deferred_.plan.layoutSwitch;
+    }
+    static void setUndoValid(App& app, bool valid) { app.undo_.valid = valid; }
+    static const UndoSnapshot& undo(const App& app) { return app.undo_; }
+    static const InputBuffer& buffer(const App& app) { return app.buffer_; }
 };
 
 namespace {
@@ -29,6 +45,26 @@ void ensureDictionaryLoaded() {
                      std::istreambuf_iterator<char>());
     CHECK(ru_dictionary::loadFromUtf8(data.data(), data.size()));
     CHECK(ru_dictionary::isLoaded());
+}
+
+HWND fakeForeground() {
+    return reinterpret_cast<HWND>(static_cast<ULONG_PTR>(0x1234));
+}
+
+HookEvent printableBoundary(const wchar_t* word, wchar_t sep) {
+    HookEvent ev;
+    ev.kind = HookEvent::Kind::PrintableBoundary;
+    ev.word = word;
+    ev.separatorChar = sep;
+    return ev;
+}
+
+HookEvent controlBoundary(const wchar_t* word, unsigned vk) {
+    HookEvent ev;
+    ev.kind = HookEvent::Kind::ControlBoundary;
+    ev.word = word;
+    ev.separatorVk = vk;
+    return ev;
 }
 
 } // namespace
@@ -146,4 +182,228 @@ TEST(decide_action_priority_double_capital_and_inserts_at_end) {
     CHECK(middleInsert.kind == ActionKind::Typo);
     CHECK_EQ_STR(middleInsert.replacement, L"смешанный");
     CHECK(!middleInsert.insertsAtEnd);
+}
+
+TEST(boundary_typo_printable_deferred_and_completed) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    const HWND fg = fakeForeground();
+    hooks.foreground = fg;
+    Settings s;
+    s.enabled = true;
+    s.fix_typos = true;
+    s.sound = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    const HookEvent ev = printableBoundary(L"нуовую", L' ');
+    AppTestAccess::processEvent(app, ev);
+
+    CHECK(AppTestAccess::deferredActive(app));
+    CHECK(AppTestAccess::deferredKind(app) == ActionKind::Typo);
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"новую");
+    CHECK(!AppTestAccess::deferredLayoutSwitch(app));
+    CHECK(hooks.deferredTimers == 1);
+    CHECK(hooks.replacements.empty());
+    CHECK(hooks.layoutSwitches.empty());
+    CHECK(hooks.sounds == 0);
+    CHECK(!AppTestAccess::undo(app).valid);
+
+    AppTestAccess::completeDeferred(app);
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.size() == 1);
+    if (hooks.replacements.size() == 1) {
+        const AppTestHooks::Injection& inj = hooks.replacements[0];
+        CHECK(inj.backspaces == ev.word.size() + 1);
+        CHECK_EQ_STR(inj.text, L"новую");
+        CHECK(inj.trailingChar == L' ');
+        CHECK(inj.trailingVk == 0);
+        CHECK(!inj.releaseModifiers);
+    }
+    CHECK(hooks.layoutSwitches.empty());
+    CHECK(hooks.keys.empty());
+    CHECK(hooks.sounds == 1);
+    CHECK(AppTestAccess::buffer(app).word().empty());
+    CHECK_EQ_STR(AppTestAccess::buffer(app).lastWord(), L"новую");
+    CHECK(AppTestAccess::buffer(app).lastSeparator() == L' ');
+
+    const UndoSnapshot& u = AppTestAccess::undo(app);
+    CHECK(u.valid);
+    CHECK(!u.undone);
+    CHECK_EQ_STR(u.original, L"нуовую");
+    CHECK_EQ_STR(u.replaced, L"новую");
+    CHECK(u.layoutAfter == nullptr);
+    CHECK(u.originalTrailing == L' ');
+    CHECK(u.replacedTrailing == L' ');
+    CHECK(u.foreground == fg);
+}
+
+TEST(boundary_typo_works_when_layout_auto_disabled) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = false;
+    s.fix_typos = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    const HookEvent ev = printableBoundary(L"функицю", L' ');
+    AppTestAccess::processEvent(app, ev);
+    CHECK(AppTestAccess::deferredActive(app));
+    CHECK(AppTestAccess::deferredKind(app) == ActionKind::Typo);
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"функцию");
+    CHECK(!AppTestAccess::deferredLayoutSwitch(app));
+    CHECK(hooks.deferredTimers == 1);
+
+    AppTestAccess::completeDeferred(app);
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.size() == 1);
+    if (hooks.replacements.size() == 1) {
+        const AppTestHooks::Injection& inj = hooks.replacements[0];
+        CHECK(inj.backspaces == ev.word.size() + 1);
+        CHECK_EQ_STR(inj.text, L"функцию");
+        CHECK(inj.trailingChar == L' ');
+        CHECK(inj.trailingVk == 0);
+    }
+    CHECK(hooks.layoutSwitches.empty());
+    CHECK(hooks.sounds == 1);
+
+    const UndoSnapshot& u = AppTestAccess::undo(app);
+    CHECK(u.valid);
+    CHECK(!u.undone);
+    CHECK_EQ_STR(u.original, L"функицю");
+    CHECK_EQ_STR(u.replaced, L"функцию");
+    CHECK(u.layoutAfter == nullptr);
+    CHECK(u.originalTrailing == L' ');
+    CHECK(u.replacedTrailing == L' ');
+}
+
+TEST(boundary_typo_control_and_disabled_behavior) {
+    ensureDictionaryLoaded();
+
+    // Control boundary: typo correction works with layout auto-switch off and
+    // re-injects the swallowed separator key after the replacement.
+    {
+        App app;
+        AppTestHooks hooks;
+        hooks.foreground = fakeForeground();
+        Settings s;
+        s.enabled = false;
+        s.fix_typos = true;
+        AppTestAccess::setSettings(app, s);
+        AppTestAccess::setHooks(app, &hooks);
+
+        const HookEvent ev = controlBoundary(L"чререз", VK_RETURN);
+        AppTestAccess::processEvent(app, ev);
+        CHECK(!AppTestAccess::deferredActive(app));
+        CHECK(hooks.deferredTimers == 0);
+        CHECK(hooks.replacements.size() == 1);
+        if (hooks.replacements.size() == 1) {
+            const AppTestHooks::Injection& inj = hooks.replacements[0];
+            CHECK(inj.backspaces == ev.word.size());
+            CHECK_EQ_STR(inj.text, L"через");
+            CHECK(inj.trailingChar == 0);
+            CHECK(inj.trailingVk == VK_RETURN);
+            CHECK(!inj.releaseModifiers);
+        }
+        CHECK(hooks.keys.empty());
+        CHECK(hooks.layoutSwitches.empty());
+        CHECK(hooks.sounds == 1);
+        CHECK(!AppTestAccess::undo(app).valid);
+    }
+
+    // Both automatic modes disabled: no plan, no deferred replacement; the
+    // swallowed control key is re-injected and undo is invalidated.
+    {
+        App app;
+        AppTestHooks hooks;
+        hooks.foreground = fakeForeground();
+        Settings s;
+        s.enabled = false;
+        s.fix_typos = false;
+        AppTestAccess::setSettings(app, s);
+        AppTestAccess::setHooks(app, &hooks);
+
+        AppTestAccess::setUndoValid(app, true);
+        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        CHECK(!AppTestAccess::deferredActive(app));
+        CHECK(hooks.deferredTimers == 0);
+        CHECK(hooks.replacements.empty());
+        CHECK(hooks.keys.empty());
+        CHECK(!AppTestAccess::undo(app).valid);
+
+        AppTestAccess::setUndoValid(app, true);
+        AppTestAccess::processEvent(app, controlBoundary(L"нуовую", VK_TAB));
+        CHECK(!AppTestAccess::deferredActive(app));
+        CHECK(hooks.replacements.empty());
+        CHECK(hooks.keys.size() == 1);
+        if (hooks.keys.size() == 1) CHECK(hooks.keys[0] == VK_TAB);
+        CHECK(!AppTestAccess::undo(app).valid);
+    }
+
+    // Layout auto-switch enabled, typos disabled: typo-only candidate is
+    // ignored at the boundary.
+    {
+        App app;
+        AppTestHooks hooks;
+        hooks.foreground = fakeForeground();
+        Settings s;
+        s.enabled = true;
+        s.fix_typos = false;
+        AppTestAccess::setSettings(app, s);
+        AppTestAccess::setHooks(app, &hooks);
+
+        AppTestAccess::processEvent(app, printableBoundary(L"нуовую", L' '));
+        CHECK(!AppTestAccess::deferredActive(app));
+        CHECK(hooks.deferredTimers == 0);
+        CHECK(hooks.replacements.empty());
+        CHECK(hooks.keys.empty());
+    }
+}
+
+TEST(boundary_layout_action_switches_layout_and_records_undo) {
+    ensureDictionaryLoaded();
+    App app;
+    AppTestHooks hooks;
+    hooks.foreground = fakeForeground();
+    Settings s;
+    s.enabled = true;
+    s.fix_typos = true;
+    AppTestAccess::setSettings(app, s);
+    AppTestAccess::setHooks(app, &hooks);
+
+    const HookEvent ev = printableBoundary(L"ghbdtn", L'.');
+    AppTestAccess::processEvent(app, ev);
+    CHECK(AppTestAccess::deferredActive(app));
+    CHECK(AppTestAccess::deferredKind(app) == ActionKind::Layout);
+    CHECK_EQ_STR(AppTestAccess::deferredReplacement(app), L"привет");
+    CHECK(AppTestAccess::deferredLayoutSwitch(app));
+    CHECK(hooks.deferredTimers == 1);
+
+    AppTestAccess::completeDeferred(app);
+    CHECK(!AppTestAccess::deferredActive(app));
+    CHECK(hooks.replacements.size() == 1);
+    if (hooks.replacements.size() == 1) {
+        const AppTestHooks::Injection& inj = hooks.replacements[0];
+        CHECK(inj.backspaces == ev.word.size() + 1);
+        CHECK_EQ_STR(inj.text, L"привет");
+        CHECK(inj.trailingChar == L'.');
+        CHECK(inj.trailingVk == 0);
+    }
+    CHECK(hooks.layoutSwitches.size() == 1);
+    CHECK(hooks.sounds == 1);
+
+    const UndoSnapshot& u = AppTestAccess::undo(app);
+    CHECK(u.valid);
+    CHECK(!u.undone);
+    CHECK_EQ_STR(u.original, L"ghbdtn");
+    CHECK_EQ_STR(u.replaced, L"привет");
+    CHECK(u.layoutAfter != nullptr);
+    if (hooks.layoutSwitches.size() == 1)
+        CHECK(u.layoutAfter == hooks.layoutSwitches[0]);
+    CHECK(u.originalTrailing == L'.');
+    CHECK(u.replacedTrailing == L'.');
 }

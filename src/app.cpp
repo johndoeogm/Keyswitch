@@ -222,12 +222,65 @@ LRESULT App::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 bool App::isAllowedForeground(HWND fg) {
+    if (testHooks_) return testHooks_->foregroundAllowed;
     if (!fg) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     if (pid == GetCurrentProcessId()) return false; // our own windows
     if (rules::isBlockedContext(fg)) return false;
     return true;
+}
+
+HWND App::foregroundWindow() const {
+    if (testHooks_) return testHooks_->foreground;
+    return GetForegroundWindow();
+}
+
+bool App::sendReplacement(size_t backspaces, const std::wstring& text,
+                          wchar_t trailingChar, unsigned trailingVk,
+                          bool releaseModifiers) {
+    if (testHooks_) {
+        if (!testHooks_->injectOk) return false;
+        testHooks_->replacements.push_back(
+            AppTestHooks::Injection{backspaces, text, trailingChar, trailingVk,
+                                    releaseModifiers});
+        return true;
+    }
+    return injector::sendReplacement(backspaces, text, trailingChar, trailingVk,
+                                     releaseModifiers);
+}
+
+bool App::sendKey(unsigned vk) {
+    if (testHooks_) {
+        if (!testHooks_->injectOk) return false;
+        testHooks_->keys.push_back(vk);
+        return true;
+    }
+    return injector::sendKey(vk);
+}
+
+void App::switchLayout(HKL hkl) {
+    if (testHooks_) {
+        testHooks_->layoutSwitches.push_back(hkl);
+        return;
+    }
+    layout_switcher::switchToHKL(hkl);
+}
+
+void App::playFeedback() {
+    if (testHooks_) {
+        ++testHooks_->sounds;
+        return;
+    }
+    sound::play();
+}
+
+void App::armDeferredTimer() {
+    if (testHooks_) {
+        ++testHooks_->deferredTimers;
+        return;
+    }
+    SetTimer(hwnd_, kTimerDeferred, kDeferredBoundaryDelayMs, nullptr);
 }
 
 App::ActionPlan App::decideAction(const std::wstring& word, HWND fg) {
@@ -314,7 +367,7 @@ void App::processHookEvent(const HookEvent& ev) {
         if (isCtrlPauseHotkey(settings_.hotkeyUndo)) handleUndo();
         return;
     }
-    HWND fg = GetForegroundWindow();
+    HWND fg = foregroundWindow();
     bool autoEnabled = settings_.enabled || settings_.fix_typos;
     bool allowed = autoEnabled && isAllowedForeground(fg) &&
                    rules::isSafeForAutoSwitch(ev.word);
@@ -324,22 +377,22 @@ void App::processHookEvent(const HookEvent& ev) {
     if (ev.kind == HookEvent::Kind::ControlBoundary) {
         if (!plan.act) {
             // The key was swallowed by the hook, so re-inject the separator.
-            injector::sendKey(ev.separatorVk);
+            sendKey(ev.separatorVk);
             undo_.valid = false;
             return;
         }
-        bool ok = injector::sendReplacement(ev.word.size(), plan.replacement, 0,
-                                            ev.separatorVk);
+        bool ok = sendReplacement(ev.word.size(), plan.replacement, 0,
+                                  ev.separatorVk);
         if (!ok) {
             // Do not silently lose the swallowed Enter/Tab.
-            injector::sendKey(ev.separatorVk);
+            sendKey(ev.separatorVk);
             undo_.valid = false;
             return;
         }
         if (plan.layoutSwitch && plan.after)
-            layout_switcher::switchToHKL(plan.after);
+            switchLayout(plan.after);
         undo_.valid = false; // caret moved to a new line/tab stop
-        if (settings_.sound) sound::play();
+        if (settings_.sound) playFeedback();
         return;
     }
 
@@ -355,7 +408,7 @@ void App::processHookEvent(const HookEvent& ev) {
     deferred_.ev = ev;
     deferred_.plan = std::move(plan);
     deferred_.foreground = fg;
-    SetTimer(hwnd_, kTimerDeferred, kDeferredBoundaryDelayMs, nullptr);
+    armDeferredTimer();
 }
 
 void App::completeDeferredBoundary() {
@@ -370,14 +423,14 @@ void App::completeDeferredBoundary() {
         outSep = converter::mapBoundaryChar(outSep,
                                             converter::opposite(plan.target),
                                             plan.target);
-    bool ok = injector::sendReplacement(ev.word.size() + 1, plan.replacement, outSep, 0);
+    bool ok = sendReplacement(ev.word.size() + 1, plan.replacement, outSep, 0);
     if (!ok) {
         undo_.valid = false;
         processHookEvents();
         return;
     }
     if (plan.layoutSwitch && plan.after)
-        layout_switcher::switchToHKL(plan.after);
+        switchLayout(plan.after);
     // Remember the text that is actually in the editor now.
     buffer_.setLastWord(plan.replacement);
     buffer_.setLastSeparator(outSep);
@@ -392,7 +445,7 @@ void App::completeDeferredBoundary() {
     snap.replacedTrailing = outSep;
     snap.foreground = fg;
     undo_ = snap;
-    if (settings_.sound) sound::play();
+    if (settings_.sound) playFeedback();
     processHookEvents();
 }
 

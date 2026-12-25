@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 #include "converter.h"
 #include "input_buffer.h"
@@ -27,6 +28,26 @@ struct UndoSnapshot {
     wchar_t originalTrailing = 0;
     wchar_t replacedTrailing = 0;
     HWND foreground = nullptr;
+};
+
+// Test seam: records boundary effects instead of injecting real input,
+// switching the real foreground layout or playing audio.
+struct AppTestHooks {
+    struct Injection {
+        size_t backspaces = 0;
+        std::wstring text;
+        wchar_t trailingChar = 0;
+        unsigned trailingVk = 0;
+        bool releaseModifiers = false;
+    };
+    HWND foreground = nullptr;
+    bool foregroundAllowed = true;
+    bool injectOk = true;
+    std::vector<Injection> replacements;
+    std::vector<unsigned> keys;
+    std::vector<HKL> layoutSwitches;
+    int sounds = 0;
+    int deferredTimers = 0;
 };
 
 class App {
@@ -56,6 +77,14 @@ private:
     void maintainHook();
     ActionPlan decideAction(const std::wstring& word, HWND fg);
     bool isAllowedForeground(HWND fg);
+    HWND foregroundWindow() const;
+    bool sendReplacement(size_t backspaces, const std::wstring& text,
+                         wchar_t trailingChar, unsigned trailingVk,
+                         bool releaseModifiers = false);
+    bool sendKey(unsigned vk);
+    void switchLayout(HKL hkl);
+    void playFeedback();
+    void armDeferredTimer();
 
     void handleTrayCommand(int cmd);
     void handleManualConvert();
@@ -79,6 +108,7 @@ private:
         HWND foreground = nullptr;
     };
     DeferredBoundary deferred_;
+    AppTestHooks* testHooks_ = nullptr;
     bool hotkeysRegistered_ = false;
     bool hotkeyConvertOk_ = false;
     bool hotkeyUndoOk_ = false;
