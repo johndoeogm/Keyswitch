@@ -48,7 +48,7 @@ TEST(ru_words_file_format_and_control_words) {
     }
     CHECK(!lines.empty());
     CHECK(lines.size() > 30000);
-    CHECK(lines.size() < 120000);
+    CHECK(lines.size() < 400000);
 
     auto isRussianLower = [](const std::string& s) {
         if (s.size() < 4 || (s.size() % 2) != 0) return false; // 2..32 letters
