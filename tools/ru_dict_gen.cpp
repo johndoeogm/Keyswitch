@@ -11,7 +11,7 @@
 //     res/licenses/FrequencyWords-CC-BY-SA-4.0.txt)
 //
 // Usage:
-//   ru_dict_gen <ru_RU.dic> <ru_RU.aff> <ru_full.txt> <out.txt> [minFreq=24]
+//   ru_dict_gen <ru_RU.dic> <ru_RU.aff> <ru_full.txt> <out.txt> [minFreq=7]
 //
 // The generated file is a sorted, unique list of lowercase Russian word forms
 // (only а-я and ё, length 2..32, one per line, UTF-8). A word form is kept
@@ -227,14 +227,14 @@ bool isRussianWord(const std::wstring& w) {
 int main(int argc, char** argv) {
     if (argc < 5) {
         std::cerr << "usage: ru_dict_gen <ru_RU.dic> <ru_RU.aff> <freq.txt> "
-                     "<out.txt> [minFreq=24]\n";
+                     "<out.txt> [minFreq=7]\n";
         return 2;
     }
     const std::string dicPath = argv[1];
     const std::string affPath = argv[2];
     const std::string freqPath = argv[3];
     const std::string outPath = argv[4];
-    const long long minFreq = (argc >= 6) ? std::atoll(argv[5]) : 24;
+    const long long minFreq = (argc >= 6) ? std::atoll(argv[5]) : 7;
 
     // --- parse .aff ---
     std::unordered_map<wchar_t, RuleSet> suffixRules;
