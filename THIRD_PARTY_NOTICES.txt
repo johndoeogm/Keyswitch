@@ -40,6 +40,7 @@ SOFTWARE.
 
    Changes: used as a minimum-frequency filter (>=120) for the morphological word forms.
    res/ru_words.txt is a derivative word list distributed under CC BY-SA 4.0.
-   The generated list is embedded in Keyswitch.exe; the notices and license texts are
-   shipped in the repository and installed next to Keyswitch.exe as THIRD_PARTY_NOTICES.txt
-   and licenses/*.
+   The generated list is embedded in Keyswitch.exe; these notices and license texts
+   are shipped in the repository alongside the distribution. When redistributing the
+   portable executable or installer, keep THIRD_PARTY_NOTICES.txt and res/licenses/*
+   with the distribution (or clearly reference them in the distribution description).
